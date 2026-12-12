@@ -28,7 +28,9 @@ on this repository. Please do not open a public issue.
   S256 verifier are checked.
 - **Writes ask first.** An upload or reply needs a yes at the prompt or
   `--force`, and is refused (exit 6) when nobody can answer. The question is
-  asked before the Keychain or the network.
+  asked before any network request. A run that cannot ask exits before the
+  Keychain is read; otherwise `posts create` looks in the upload ledger first,
+  so that an earlier upload is refused or warned of before the question.
 - **Comments are data.** Text from comments is shown on one line with
   control characters removed, and never acted on.
 - **The repository** carries no personal data. `tests/no_personal_data.rs`

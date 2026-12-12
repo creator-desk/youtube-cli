@@ -66,13 +66,15 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
    the profile that had adopted the sign-in from before profiles, run `youtube
    profiles adopt work` instead of `add`: that gives it its ledger too, and it
    is done. If it was added already, `youtube --profile work posts recover
-   upload` takes that ledger over.
+   upload --include-no-channel` takes that ledger over, including the entries
+   from before 0.2.0, which name no channel; use the flag only if that ledger
+   was this channel's.
 2. `youtube profiles leftovers` lists the earlier storage name, say
    `work.0a1b2c3d4e5f6a7b`.
 3. `youtube --profile work posts recover work.0a1b2c3d4e5f6a7b` adds that
    ledger's entries to the profile's own, those of the profile's channel
    only. What was posted since the loss stays in it. Running it twice changes
-   nothing. Entries from before 0.2.0 name no channel: `--without-channel`
+   nothing. Entries from before 0.2.0 name no channel: `--include-no-channel`
    takes those too, if you know that the ledger was this channel's. It says
    what it left and why.
 4. `youtube profiles leftovers --remove work.0a1b2c3d4e5f6a7b` then deletes the
@@ -201,7 +203,7 @@ youtube --profile work posts create short.mp4 --caption "Hearth" --privacy publi
   ledger no profile has. The message says what to run. `posts uploads` lists
   the ledger; `posts forget <SHA256>` removes an entry and touches nothing on
   YouTube. Posts to this channel in a ledger no profile has are listed too
-  (`ownerless`, and `kept_under` in the table); `posts forget` does not remove
+  (`ownerless`, and `storage_name` in the table); `posts forget` does not remove
   those. An open upload is finished only as the channel it was begun on.
 - **The channel is checked with YouTube** right before an upload or a reply
   is sent. A sign-in for another channel than the profile's, also one stored

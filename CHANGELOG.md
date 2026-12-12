@@ -56,10 +56,10 @@ shared by every profile.
   warning about an earlier post comes before the question, and after the
   check for `--force` or a terminal (exit 6), which reads nothing. `posts
   uploads` lists a refused post, only for this profile's channel, with
-  `ownerless` true, its `storage_name` and its `channel_id`, and in its table
-  with `kept_under`. `posts recover <STORAGE_NAME>`
+  `ownerless` true, its `storage_name` and its `channel_id`; its table
+  shows the `storage_name`. `posts recover <STORAGE_NAME>`
   (`upload-ledger-recovered/v1`) adds that ledger's entries of the profile's
-  channel to its own; `--without-channel` adds those that name none, without
+  channel to its own; `--include-no-channel` adds those that name none, without
   their open uploads. It counts what it left. `profiles add` says so when the vault holds entries and the
   config no profile. See "A lost config" in the README.
 - Refusals of `posts create` (exit 2) carry a reason: `already_posted` for a

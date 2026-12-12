@@ -31,8 +31,8 @@ pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
         PostsCmd::Uploads => uploads(ctx),
         PostsCmd::Recover {
             storage_name,
-            without_channel,
-        } => recover(ctx, storage_name, *without_channel),
+            include_no_channel,
+        } => recover(ctx, storage_name, *include_no_channel),
         PostsCmd::Forget {
             sha256,
             dry_run,
@@ -608,7 +608,7 @@ fn uploads(ctx: &Ctx) -> Result<(), CliError> {
         output::table(&rows);
         if any_lost {
             eprintln!(
-                "note: an entry with a name in `kept_under` is in a ledger no profile has. \
+                "note: an entry with a name in `storage_name` is in a ledger no profile has. \
                  `{BIN} --profile <NAME> posts recover <STORAGE_NAME>` takes it over; `posts \
                  forget` does not remove it"
             );
@@ -635,7 +635,7 @@ pub fn upload_rows(v: &Value) -> (Vec<Value>, bool) {
                 "title": crate::comments::one_line(e["title"].as_str().unwrap_or_default(), 40),
             });
             if any_lost {
-                row["kept_under"] = json!(e["storage_name"].as_str().unwrap_or(""));
+                row["storage_name"] = json!(e["storage_name"].as_str().unwrap_or(""));
             }
             row
         })
@@ -792,7 +792,7 @@ fn refuse_repeat(
         eprintln!(
             "warning: {}. It does not say to which channel. If it was this one, {}",
             what(storage, e),
-            how(storage, " --without-channel")?
+            how(storage, " --include-no-channel")?
         );
     }
     if !lost.problems.is_empty() {
@@ -801,8 +801,8 @@ fn refuse_repeat(
     Ok(doubts)
 }
 
-fn recover(ctx: &Ctx, from: &str, without_channel: bool) -> Result<(), CliError> {
-    let doc = recover_doc(ctx, from, without_channel)?;
+fn recover(ctx: &Ctx, from: &str, include_no_channel: bool) -> Result<(), CliError> {
+    let doc = recover_doc(ctx, from, include_no_channel)?;
     output::emit(ctx.json(), "upload-ledger-recovered", doc, |v| {
         let from = v["storage_name"].as_str().unwrap_or("-");
         println!(
@@ -819,7 +819,7 @@ fn recover(ctx: &Ctx, from: &str, without_channel: bool) -> Result<(), CliError>
         }
         if v["no_channel"] != 0 {
             println!(
-                "{} do not name their channel and were left; --without-channel takes them, if \
+                "{} do not name their channel and were left; --include-no-channel takes them, if \
                  that ledger was this channel's.",
                 v["no_channel"]
             );
@@ -831,10 +831,10 @@ fn recover(ctx: &Ctx, from: &str, without_channel: bool) -> Result<(), CliError>
 /// Add the entries of the ledger kept under `from`, which no profile has, to
 /// this profile's, when they are of its channel: another one's would refuse
 /// files this channel never had, and an open upload among them would go to
-/// that channel. With `without_channel` also those that name none, without
+/// that channel. With `include_no_channel` also those that name none, without
 /// their open uploads. The profile's own entry for a file stays, unless only
 /// the other says the file was posted. Running it again adds nothing.
-pub fn recover_doc(ctx: &Ctx, from: &str, without_channel: bool) -> Result<Value, CliError> {
+pub fn recover_doc(ctx: &Ctx, from: &str, include_no_channel: bool) -> Result<Value, CliError> {
     let theirs = match from {
         "upload" => vault::UPLOAD_PREFIX.to_string(),
         s => StorageName::parse(s)?.entry(vault::UPLOAD_PREFIX),
@@ -870,7 +870,7 @@ pub fn recover_doc(ctx: &Ctx, from: &str, without_channel: bool) -> Result<Value
                         other += 1;
                         continue;
                     }
-                    None if without_channel => e.session = None,
+                    None if include_no_channel => e.session = None,
                     None => {
                         unnamed += 1;
                         continue;

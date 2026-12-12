@@ -385,22 +385,21 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
         }
     }
     let readable = revokes && revoke_error.is_none();
-    // Each sign-in this really deletes: the lock can be another command's, and
-    // what that one stores is deleted after it.
-    let found = std::cell::RefCell::new(Vec::new());
-    let removed = ctx.lock.forget(|| {
-        let tokens = match readable {
-            true => vault::load_tokens(ctx.vault.as_ref(), &prof.signin).transpose(),
-            false => None,
-        };
-        let removed = ctx.vault.delete(&prof.signin)?;
-        found.borrow_mut().extend(tokens);
-        Ok(removed)
-    })?;
+    let read = || match readable {
+        true => vault::load_tokens(ctx.vault.as_ref(), &prof.signin).transpose(),
+        false => None,
+    };
+    // Each grant once: a renewal keeps the refresh token, and Google knows a
+    // revoked one no more.
+    let mut tried: Vec<String> = Vec::new();
     let mut revoked = false;
-    for tokens in found.take() {
+    let mut end = |tokens: Result<TokenSet, CliError>| {
         let done = tokens.and_then(|tokens| {
             let token = (tokens.refresh_token.as_ref()).unwrap_or(&tokens.access_token);
+            if tried.contains(token) {
+                return Ok(false);
+            }
+            tried.push(token.clone());
             revoke(t, cfg.revoke_url(), token)
         });
         match done {
@@ -408,7 +407,33 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
             // Also a sign-in that does not read.
             Err(e) => revoke_error = Some(e),
         }
+    };
+    // While it is still stored, so a logout that is cut off can be run again.
+    if let Some(Ok(tokens)) = read() {
+        end(Ok(tokens));
     }
+    // Then each sign-in this really deletes: the lock can be another command's,
+    // and what that one stores is deleted after it.
+    let found = std::cell::RefCell::new(Vec::new());
+    let removed = ctx.lock.forget(|| {
+        let tokens = read();
+        let removed = ctx.vault.delete(&prof.signin)?;
+        found.borrow_mut().extend(tokens);
+        Ok(removed)
+    });
+    // Also when the lock was not had in time: the sign-in is gone by then.
+    for tokens in found.take() {
+        end(tokens);
+    }
+    let noted = |e: CliError| match &revoke_error {
+        Some(why) => e.with_note(format_args!(
+            "revoking at Google failed ({}); remove youtube's access at {}",
+            why.message(),
+            google::PERMISSIONS_URL
+        )),
+        None => e,
+    };
+    let removed = removed.map_err(noted)?;
     let change = |now: &mut Config| {
         let prof = ctx.unchanged(now)?;
         // A sign-in finished meanwhile keeps the channel it recorded.
@@ -441,9 +466,10 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
         // are listed. A sign-in stored after that meets the config without
         // its client, refuses and takes itself back (`undo_signin`).
         ctx.lock
-            .hold(|| crate::config::update_dropping_copy(&ctx.store, change))?
+            .hold(|| crate::config::update_dropping_copy(&ctx.store, change))
+            .map_err(noted)?
     } else {
-        ctx.update_config(change)?.1
+        ctx.update_config(change).map_err(noted)?.1
     };
     let key_removed = a.forget && ctx.vault.clear_if_empty()?;
     let mut v = json!({

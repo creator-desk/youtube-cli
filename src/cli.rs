@@ -188,7 +188,7 @@ pub enum PostsCmd {
         /// before 0.2.0 wrote them: they can be another channel's. An upload
         /// still open among them is not resumed.
         #[arg(long)]
-        without_channel: bool,
+        include_no_channel: bool,
     },
     /// Remove a file's entry from the upload ledger, so the next `posts
     /// create` of it starts over. Touches nothing on YouTube.
@@ -352,7 +352,7 @@ pub enum CommentsCmd {
     Unanswered,
     /// Reply to a comment on one of the channel's videos, as the channel:
     /// `reply <POST_ID> <COMMENT_ID> <TEXT>`, or `reply <COMMENT_ID> <TEXT>
-    /// --post <POST_ID>`. Asks first unless --force. 50 units, and about 4
+    /// --post <POST_ID>`. Asks first unless --force. 50 units, and about 5
     /// to check and read back.
     Reply(ReplyArgs),
 }

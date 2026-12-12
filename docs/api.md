@@ -52,10 +52,10 @@ Bearer`, except the upload.
 | `channel set` | `GET channels?…&mine=true`, `PUT channels?part=brandingSettings` with `{"id","brandingSettings":{"channel":{…}}}` (not retried), then `GET channels?…&mine=true` until it reads as sent (at most 3 reads, 2 and 4 seconds apart), also after a 5xx or a lost connection on the PUT |
 | `posts list` | `GET playlistItems?part=snippet,contentDetails&playlistId=<uploads>&maxResults=50`, then `GET videos?part=snippet,status,statistics,contentDetails,fileDetails&id=<up to 50>` |
 | `posts get` | `GET videos?…&id=<id>` |
-| `posts create` | `POST /upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,paidProductPlacementDetails&notifySubscribers=…`, then `PUT <session>` pieces, then `GET videos?id=` |
+| `posts create` | `GET channels?…&mine=true` (the sign-in must be the profile's channel; not on a dry run), `POST /upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,paidProductPlacementDetails&notifySubscribers=…`, then `PUT <session>` pieces, then `GET videos?id=` |
 | `comments list` | `GET commentThreads?part=snippet,replies&videoId=<id>&maxResults=100&textFormat=plainText&order=time`, and `GET comments?part=snippet&parentId=<thread>` for a thread with more replies than were sent |
 | `comments unanswered` | `GET commentThreads?…&allThreadsRelatedToChannelId=<channel>`, the same with `moderationStatus=heldForReview`, `comments?parentId=` as above, `videos?id=` for titles |
-| `comments reply` | `GET comments?id=<comment>`, `GET commentThreads?id=<thread>`, `GET comments?parentId=<thread>` (always: see Comments), `POST comments?part=snippet` with `{"snippet":{"parentId","textOriginal"}}`, `GET comments?id=<reply>` |
+| `comments reply` | `GET channels?…&mine=true` (the sign-in must be the profile's channel; not on a dry run), `GET comments?id=<comment>`, `GET commentThreads?id=<thread>`, `GET comments?parentId=<thread>` (always: see Comments), `POST comments?part=snippet` with `{"snippet":{"parentId","textOriginal"}}`, `GET comments?id=<reply>` |
 | `categories` | `GET videoCategories?part=snippet&regionCode=<CC>&hl=<lang>` |
 
 ## Uploads

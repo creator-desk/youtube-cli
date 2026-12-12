@@ -1934,6 +1934,82 @@ fn a_logout_revokes_every_sign_in_it_deletes() {
     );
 }
 
+/// Google hears of it while the sign-in is still stored, so a logout that is cut
+/// off there can be run again.
+#[test]
+fn a_logout_revokes_before_it_deletes() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let stored = std::cell::Cell::new(false);
+    let t = Meanwhile {
+        google: FakeGoogle::new(),
+        during: |_: &_| stored.set(vault.contains(SIGNIN).unwrap()),
+    };
+    let args = LogoutArgs {
+        keep_grant: false,
+        forget: false,
+    };
+    auth::logout_doc(&ctx, &args, &t).unwrap();
+    assert!(stored.get() && !vault.contains(SIGNIN).unwrap());
+    assert_eq!(t.google.state.borrow().revoked.len(), 1);
+}
+
+/// The lock stays another command's past the wait: the sign-in is deleted all
+/// the same, so its grant is revoked, and only then is the lock the error.
+#[test]
+fn a_logout_without_the_lock_still_revokes() {
+    for google_fails in [false, true] {
+        let dir = temp_dir();
+        let (mut ctx, vault) = signed_in(&dir);
+        let path = dir.join("refresh.lock");
+        let at = || pk_cli_auth::refresh_lock::RefreshLock::at(&path);
+        ctx.lock = at().wait_at_most(std::time::Duration::from_millis(50));
+        let g = FakeGoogle::new();
+        let args = LogoutArgs {
+            keep_grant: false,
+            forget: false,
+        };
+        let held = at();
+        let e = held
+            .hold(|| {
+                Ok(if google_fails {
+                    auth::logout_doc(&ctx, &args, &RevokeFails(&g))
+                } else {
+                    auth::logout_doc(&ctx, &args, &g)
+                })
+            })
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 5, "{e}");
+        assert!(!vault.contains(SIGNIN).unwrap());
+        assert_eq!(
+            e.message().contains("revoking at Google failed"),
+            google_fails
+        );
+        let want: &[&str] = if google_fails {
+            &[]
+        } else {
+            &["1//test-refresh-token"]
+        };
+        assert_eq!(g.state.borrow().revoked, want);
+    }
+}
+
+/// Google, with the address that revokes out of reach.
+struct RevokeFails<'a>(&'a FakeGoogle);
+
+impl pk_cli_core::transport::Transport for RevokeFails<'_> {
+    async fn send(
+        &self,
+        request: pk_cli_core::transport::HttpRequest,
+    ) -> Result<pk_cli_core::transport::HttpResponse, CliError> {
+        if request.url.ends_with("/revoke") {
+            return Err(CliError::Upstream("could not reach Google".into()));
+        }
+        self.0.send(request).await
+    }
+}
+
 fn other_channel(g: &FakeGoogle) {
     g.state.borrow_mut().channel["id"] = "UCtestchannel00000000002".into();
 }
@@ -2357,6 +2433,29 @@ fn a_resumed_upload_still_lists_what_an_ownerless_ledger_holds() {
     );
 }
 
+/// An upload begun with `--again` beside a lost ledger that says the file was
+/// posted is finished by the same command without the flag.
+#[test]
+fn an_open_upload_is_resumed_beside_a_posted_one_in_a_lost_ledger() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let file = video_file(&dir, "clip.mp4", 1000);
+    let posted = entry(&file, Some(CHANNEL), Some("vid00000010"));
+    ledger::save(vault.as_ref(), "lost/upload/", &posted).unwrap();
+    let g = FakeGoogle::new();
+    let mut args = create_args(&file);
+    let e = posts::create_doc(&ctx, &args, &g).unwrap_err();
+    assert_eq!(e.to_json()["error"]["reason"], "already_posted");
+    args.again = true;
+    g.state.borrow_mut().unreachable = true;
+    posts::create_doc(&ctx, &args, &g).unwrap_err();
+    g.state.borrow_mut().unreachable = false;
+    args.again = false;
+    let doc = posts::create_doc(&ctx, &args, &g).unwrap();
+    assert_eq!(doc["resumed"], true);
+    assert_eq!(g.state.borrow().opened, 1);
+}
+
 /// Of two lost ledgers with the file, the one that says it was posted is
 /// listed, as it is the one `posts create` refuses with. Its row says where it
 /// is kept.
@@ -2370,7 +2469,7 @@ fn a_posted_entry_is_listed_before_one_only_begun() {
     ledger::save(v, UPLOADS_PREFIX, &entry(&own, Some(CHANNEL), None)).unwrap();
     let doc = posts::uploads_doc(&ctx).unwrap();
     let (rows, lost) = posts::upload_rows(&doc);
-    assert!(!lost && rows[0].get("kept_under").is_none());
+    assert!(!lost && rows[0].get("storage_name").is_none());
 
     ledger::save(v, "lost1/upload/", &entry(&file, Some(CHANNEL), None)).unwrap();
     let posted = entry(&file, Some(CHANNEL), Some("vid00000010"));
@@ -2382,8 +2481,8 @@ fn a_posted_entry_is_listed_before_one_only_begun() {
     assert_eq!(items[1]["video_id"], "vid00000010");
     let (rows, lost) = posts::upload_rows(&doc);
     assert!(lost);
-    assert_eq!(rows[0]["kept_under"], "");
-    assert_eq!(rows[1]["kept_under"], "lost2");
+    assert_eq!(rows[0]["storage_name"], "");
+    assert_eq!(rows[1]["storage_name"], "lost2");
 }
 
 /// Only a record of this channel refuses; one of another channel, or one that
