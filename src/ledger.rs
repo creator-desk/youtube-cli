@@ -80,6 +80,10 @@ pub const UNREADABLE: Reason = Reason::Provider("ledger_entry_unreadable");
 /// channel, by any ledger in the vault.
 pub const ALREADY_POSTED: Reason = Reason::Provider("already_posted");
 
+/// The reason of a refusal because an upload of the file began, did not
+/// finish, and this command cannot resume it.
+pub const UPLOAD_UNFINISHED: Reason = Reason::Provider("upload_unfinished");
+
 fn name(prefix: &str, sha256: &str) -> String {
     format!("{prefix}{sha256}")
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 use pk_cli_config::profile::{ProfileName, StorageName};
 use pk_cli_core::list::Paged;
 use pk_cli_core::transport::Transport;
-use pk_cli_core::{confirm, output, CliError};
+use pk_cli_core::{confirm, output, CliError, Reason};
 use pk_cli_social::PostCreate;
 use serde_json::{json, Map, Value};
 
@@ -18,6 +18,10 @@ use crate::session::Session;
 use crate::upload::{self, Draft, Privacy};
 use crate::vault;
 use crate::youtube::{self, PLATFORM};
+
+/// The reason of a refused `--category`. Its message names a command with
+/// `--profile`, and a caller must not take it for a refused profile.
+const CATEGORY_INVALID: Reason = Reason::Provider("category_invalid");
 
 pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
     match cmd {
@@ -64,7 +68,8 @@ pub fn draft(a: &CreateArgs, cfg: &Config, now: jiff::Timestamp) -> Result<Draft
             return Err(CliError::Usage(format!(
                 "--category `{c}` is not a category id (`{BIN} --profile <NAME> categories` lists \
                  them)"
-            )));
+            ))
+            .because(CATEGORY_INVALID));
         }
     }
     if let Some(l) = &a.language {
@@ -231,6 +236,7 @@ pub fn create_doc<T: Transport>(ctx: &Ctx, a: &CreateArgs, t: &T) -> Result<Valu
                     d.file.display(),
                     e.title
                 ))
+                .because(ledger::UPLOAD_UNFINISHED)
                 .with_remedy(format!(
                     "run the same command as before to finish it, or `{}` to start \
                      over",
@@ -693,10 +699,10 @@ fn refuse_repeat(ctx: &Ctx, sha: &str, channel: &str, file: &Path) -> Result<(),
             "{}; give --again to post the file anyway",
             how(storage)?
         ));
-        return Err(match &e.video_id {
-            Some(_) => refused.because(ledger::ALREADY_POSTED),
-            None => refused,
-        });
+        return Err(refused.because(match &e.video_id {
+            Some(_) => ledger::ALREADY_POSTED,
+            None => ledger::UPLOAD_UNFINISHED,
+        }));
     }
     for (storage, e) in lost.entries.iter().filter(|(_, e)| e.channel.is_none()) {
         eprintln!(

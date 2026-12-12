@@ -57,7 +57,10 @@ shared by every profile.
   <STORAGE_NAME>` (`upload-ledger-recovered/v1`) adds that ledger to the
   profile's. `profiles add` says so when the vault holds entries and the
   config no profile. See "A lost config" in the README.
-- The refusal of a file already posted carries the reason `already_posted`.
+- Refusals of `posts create` (exit 2) carry a reason: `already_posted` for a
+  file already posted, `upload_unfinished` for one whose upload began and did
+  not finish and that this command cannot resume, and `category_invalid` for a
+  `--category` that is no category id.
 - `profiles remove` and `auth logout` work with the vault's key lost.
   `profiles remove` then leaves the upload ledger and says so; `auth logout`
   says that the grant is still there at Google (`revoke_error`).

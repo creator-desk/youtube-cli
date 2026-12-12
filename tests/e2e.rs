@@ -283,6 +283,12 @@ fn a_rerun_finishes_an_upload_a_dead_network_stopped() {
         .session
         .is_some());
 
+    let mut category = create_args(&file);
+    category.category = Some("music".into());
+    let e = posts::create_doc(&ctx, &category, &g).unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    assert_eq!(e.to_json()["error"]["reason"], "category_invalid");
+
     // Other details cannot resume it.
     g.state.borrow_mut().unreachable = false;
     let mut other = create_args(&file);
@@ -290,6 +296,7 @@ fn a_rerun_finishes_an_upload_a_dead_network_stopped() {
     let e = posts::create_doc(&ctx, &other, &g).unwrap_err();
     assert_eq!(e.exit_code(), 2);
     assert!(e.message().contains("other details"), "{e}");
+    assert_eq!(e.to_json()["error"]["reason"], "upload_unfinished");
 
     // The same command resumes from the first piece, in the same session.
     let doc = posts::create_doc(&ctx, &args, &g).unwrap();
@@ -1966,7 +1973,7 @@ fn a_lost_ledger_refuses_only_what_went_to_this_channel() {
             },
             false,
             true,
-            None,
+            Some("upload_unfinished"),
         ),
     ];
     for (edit, again, refused, reason) in cases {

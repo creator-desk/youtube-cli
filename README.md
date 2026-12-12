@@ -187,8 +187,12 @@ youtube --profile work posts create short.mp4 --caption "Hearth" --privacy publi
   a week, while YouTube keeps the session).
 - **Nothing posts twice by accident.** A local ledger, keyed by the file's
   SHA-256, records each upload. Posting the same file again is refused
-  (exit 2, reason `already_posted`) unless `--again`. `posts uploads` lists the ledger; `posts forget <SHA256>`
-  removes an entry and touches nothing on YouTube.
+  (exit 2, reason `already_posted`) unless `--again`. The reason is
+  `upload_unfinished` when an upload of the file began and did not finish, and
+  this command cannot resume it: it has other details, or the record is in a
+  ledger no profile has. The message says what to run. `posts uploads` lists
+  the ledger; `posts forget <SHA256>` removes an entry and touches nothing on
+  YouTube.
 - The result is read back from YouTube before it is reported. It gives the
   video's id, its address (`/shorts/<id>` for a Short) and its status:
   `processing`, `published`, `private` or `scheduled`.
