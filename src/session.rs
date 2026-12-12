@@ -6,13 +6,16 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use pk_cli_auth::oauth::{ClientAuth, OAuthClient, TokenRequest, TokenSet};
+use pk_cli_auth::profile::store_renewal;
 use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_config::ConfigStore;
 use pk_cli_core::transport::{HttpRequest, HttpResponse, Transport};
 use pk_cli_core::{block_on, CliError, Reason};
 use pk_cli_secrets::Secret;
 use serde_json::{json, Value};
 
 use crate::commands::ProfileUse;
+use crate::config::Config;
 use crate::vault::{self, Vault};
 
 pub const BIN: &str = "youtube";
@@ -69,6 +72,8 @@ pub struct Session<'a, T: Transport> {
     pub transport: &'a T,
     pub vault: &'a dyn Vault,
     pub lock: &'a RefreshLock,
+    /// A renewal looks in it whether the profile is still there.
+    pub config: &'a ConfigStore,
     pub client: Client,
     pub api_base: String,
     pub upload_base: String,
@@ -88,6 +93,7 @@ impl<'a, T: Transport> Session<'a, T> {
         transport: &'a T,
         vault: &'a dyn Vault,
         lock: &'a RefreshLock,
+        config: &'a ConfigStore,
         client: Client,
         api_base: String,
         upload_base: String,
@@ -98,6 +104,7 @@ impl<'a, T: Transport> Session<'a, T> {
             transport,
             vault,
             lock,
+            config,
             client,
             api_base,
             upload_base,
@@ -164,7 +171,11 @@ impl<'a, T: Transport> Session<'a, T> {
                     }
                 })?;
                 let fresh = TokenSet::from_response(answer, now(), Some(&latest));
-                vault::save_tokens(self.vault, &self.profile.signin, &fresh)?;
+                store_renewal(
+                    || Ok(self.config.load::<Config>()?.profiles),
+                    &self.profile.stored,
+                    |_| vault::save_tokens(self.vault, &self.profile.signin, &fresh),
+                )?;
                 Ok(fresh)
             },
         )?;

@@ -33,12 +33,24 @@ shared by every profile.
   earlier sign-in is unadopted. If only an upload ledger is left, it says so
   only before the first profile is added, so adopt first. A ledger left by an `auth
   logout` before the upgrade can be adopted too.
-- New: `profiles list|add|rename|remove|adopt` (`profile-list/v1`,
+- New: `profiles list|add|rename|remove|adopt|leftovers` (`profile-list/v1`,
   `profile-change/v1`), from cli-common. A profile added since keeps its
-  sign-in and upload ledger in the vault under its name, and its channel in
-  its config settings; `rename` moves them, `remove` (asks; `--force`)
+  sign-in and upload ledger in the vault, and its channel in its config
+  settings; `rename` leaves them where they are, `remove` (asks; `--force`)
   deletes them from this machine without revoking the grant at Google. The
   names `client` and `upload` are refused.
+- What a profile has in the vault is kept under its storage name, which it
+  gets when it is added or adopted and keeps through `profiles rename`. So a
+  rename moves nothing, cannot be cut off halfway and can run while a command
+  does. A profile removed and added again has none of the earlier one's
+  sign-in or ledger.
+- `profiles leftovers` (`profile-leftovers/v1`) lists what is kept under a
+  storage name no profile has; `--remove <STORAGE_NAME>` removes it
+  (`profile-leftover-removed/v1`).
+- Builds between 0.1.x and 0.2.0 that already had profiles kept them under
+  their names. Their config and vault work as they are, with no new sign-in.
+  Once a profile is added, adopted or renamed by this version, those builds
+  refuse the config.
 - Each profile has its own upload ledger, so a file posted to one channel
   is not refused on another.
 - `auth status`, `auth login` and `auth logout` add `profile` to their
@@ -50,13 +62,14 @@ shared by every profile.
   with the config unchanged; run it again. A copy of youtube older than 0.2.0
   takes no lock, so do not keep one running beside this one.
 - `auth login` and `auth logout` exit 1 and leave the config as it is when
-  their profile was removed or renamed while they ran. `auth login` does so
+  their profile was removed while they ran, also when one of that name was
+  added since. So does a renewal, which then stores nothing. `auth login` does so
   too when the OAuth client was changed meanwhile. A refused `auth login`
   puts back the sign-in it had replaced, so a profile never acts as one
   channel while its record names another.
-- `posts create` stops, with nothing sent, when its profile was renamed,
-  removed or signed out before the upload is recorded. A rename while the
-  file is going up takes the record along.
+- `posts create` stops, with nothing sent, when its profile was removed or
+  signed out before the upload is recorded. A rename leaves the record in
+  place.
 - `posts forget` removes a ledger entry that does not read; its document
   then has no `title`. Such an entry's error has the reason
   `ledger_entry_unreadable`.
@@ -69,7 +82,7 @@ shared by every profile.
   the key: delete it with `profiles remove`.
 - A note about vault files that do not decrypt names their directory.
 - Commands named in messages, remedies and help carry `--profile`.
-- cli-common v0.46.0 to v0.51.0.
+- cli-common v0.46.0 to v0.55.0.
 
 ### Rolling back to 0.1.x
 

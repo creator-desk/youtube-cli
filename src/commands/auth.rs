@@ -4,6 +4,8 @@ use std::io::Read;
 use std::time::Duration;
 
 use pk_cli_auth::oauth::{AuthorizationCodeFlow, OAuthClient, TokenSet};
+use pk_cli_auth::profile::store_signin;
+use pk_cli_config::profile::ProfileName;
 use pk_cli_core::transport::{percent_encode, HttpRequest, Transport};
 use pk_cli_core::{block_on, output, CliError, Reason};
 use pk_cli_secrets::Secret;
@@ -127,6 +129,7 @@ pub fn login_with<T: Transport>(ctx: &Ctx, a: &LoginArgs, t: &T) -> Result<(), C
             t,
             ctx.vault.as_ref(),
             &ctx.lock,
+            &ctx.store,
             ctx.client(&cfg)?,
             cfg.api_base().to_string(),
             cfg.upload_base().to_string(),
@@ -139,11 +142,16 @@ pub fn login_with<T: Transport>(ctx: &Ctx, a: &LoginArgs, t: &T) -> Result<(), C
     // What this sign-in replaces, and what it stored, for putting it back if
     // the config then refuses the channel. An earlier sign-in that does not
     // read is none: replacing it is the remedy its error names.
-    let (previous, stored) = ctx.lock.store_signin(|| {
-        let previous = ctx.vault.read(&prof.signin).ok().flatten();
-        vault::save_tokens(ctx.vault.as_ref(), &prof.signin, &tokens)?;
-        Ok((previous, ctx.vault.read(&prof.signin)?))
-    })?;
+    let (previous, stored) = store_signin(
+        &ctx.lock,
+        || Ok(ctx.config()?.profiles),
+        &prof.stored,
+        |_| {
+            let previous = ctx.vault.read(&prof.signin).ok().flatten();
+            vault::save_tokens(ctx.vault.as_ref(), &prof.signin, &tokens)?;
+            Ok((previous, ctx.vault.read(&prof.signin)?))
+        },
+    )?;
     let recorded = ctx.update_profile(|now, prof| {
         if now.client_id != cfg.client_id {
             return Err(CliError::Other(
@@ -163,10 +171,10 @@ pub fn login_with<T: Transport>(ctx: &Ctx, a: &LoginArgs, t: &T) -> Result<(), C
                 scopes: granted.clone(),
             }),
         )?;
-        Ok(before)
+        Ok((before, prof.name.clone()))
     });
-    let before = match recorded {
-        Ok(before) => before,
+    let (before, name) = match recorded {
+        Ok(recorded) => recorded,
         Err(e) => {
             if let Err(left) = undo_signin(ctx, prof, previous.as_ref(), stored.as_ref()) {
                 eprintln!(
@@ -181,14 +189,14 @@ pub fn login_with<T: Transport>(ctx: &Ctx, a: &LoginArgs, t: &T) -> Result<(), C
     if let Some(old) = before.filter(|b| b.id != channel.id) {
         ctx.note(format!(
             "note: profile `{}` was signed in as channel {} before; it now acts as {}",
-            prof.name, old.id, channel.id
+            name, old.id, channel.id
         ));
     }
     output::emit(
         ctx.json(),
         "auth-login",
         json!({
-            "profile": prof.name.as_str(),
+            "profile": name.as_str(),
             "stored": true,
             "verified": true,
             "channel_id": channel.id,
@@ -210,10 +218,9 @@ pub fn login_with<T: Transport>(ctx: &Ctx, a: &LoginArgs, t: &T) -> Result<(), C
 
 /// Take back a sign-in the config refused to record, so no profile acts as
 /// one channel while its record names another: the sign-in it replaced is put
-/// back, or, with none, or no profile left to own it, the entry is removed.
-/// A rename meanwhile moves the new sign-in, so every profile's entry is
-/// looked at. Only one that still holds what this run `stored` is touched: a
-/// sign-in finished since is not undone.
+/// back, or, with none, or its profile removed, the entry is removed. Only
+/// one that still holds what this run `stored` is touched: a sign-in finished
+/// since is not undone.
 fn undo_signin(
     ctx: &Ctx,
     prof: &ProfileUse,
@@ -224,25 +231,15 @@ fn undo_signin(
         return Ok(());
     };
     ctx.lock.hold(|| {
-        let profiles = ctx.config()?.profiles;
-        let owned: Vec<String> = profiles
-            .names()
-            .map(|n| ProfileUse::of(&profiles, n.clone()).signin)
-            .collect();
-        let orphan = (!owned.contains(&prof.signin)).then_some(&prof.signin);
-        for entry in owned.iter().chain(orphan) {
-            let now = ctx.vault.read(entry).ok().flatten();
-            if now.as_ref().map(Secret::expose) != Some(stored.expose()) {
-                continue;
-            }
-            match previous {
-                Some(p) if orphan != Some(entry) => ctx.vault.write(entry, p)?,
-                _ => {
-                    ctx.vault.delete(entry)?;
-                }
-            }
+        let now = ctx.vault.read(&prof.signin).ok().flatten();
+        if now.as_ref().map(Secret::expose) != Some(stored.expose()) {
+            return Ok(());
         }
-        Ok(())
+        let kept = ctx.config()?.profiles.holder(&prof.stored).is_ok();
+        match previous.filter(|_| kept) {
+            Some(p) => ctx.vault.write(&prof.signin, p),
+            None => ctx.vault.delete(&prof.signin).map(|_| ()),
+        }
     })
 }
 
@@ -251,8 +248,8 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
 }
 
 pub fn status_with<T: Transport>(ctx: &Ctx, a: &StatusArgs, t: &T) -> Result<(), CliError> {
-    let profile = ctx.profile()?;
     let cfg = ctx.config()?;
+    let profile = ctx.unchanged(&cfg)?;
     let channel = cfg.channel_of(&profile.name)?;
     // The text line names the channel from its record; the document's
     // `account` member carries the same id for auth-status/v1.
@@ -394,7 +391,7 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
     if a.forget {
         // The key is read here, if at all, so a Keychain dialog does not wait
         // while the locks below are held. `client_kept` looks again.
-        client_kept(ctx)?;
+        client_kept(ctx, &cfg)?;
     }
     let change = |now: &mut Config| {
         let prof = ctx.unchanged(now)?;
@@ -415,7 +412,7 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
             let why = "another command stored a different client while this one ran";
             return Ok((adopted, (false, Some(why.to_string()))));
         }
-        if let Some(why) = client_kept(ctx)? {
+        if let Some(why) = client_kept(ctx, now)? {
             let stored = now.client_id.is_some() || ctx.vault.contains(vault::CLIENT_SECRET)?;
             return Ok((adopted, (false, stored.then_some(why))));
         }
@@ -424,7 +421,7 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
         Ok((true, (had_id || had_secret, None)))
     };
     let (client_removed, client_kept) = if a.forget {
-        // Under the refresh lock no rename moves a sign-in while the entries
+        // Under the refresh lock no renewal stores a sign-in while the entries
         // are listed. A sign-in stored after that meets the config without
         // its client, refuses and takes itself back (`undo_signin`).
         ctx.lock
@@ -451,10 +448,10 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
 
 /// Why `--forget` leaves the shared OAuth client, or `None` when nothing
 /// needs it. Every sign-in does, whether or not a configured profile names it
-/// (one not yet adopted, one a rename moved without committing), so this goes
+/// (one not yet adopted, one `profiles leftovers` lists), so this goes
 /// by the vault's entries and not by the profiles. An upload ledger does not.
 /// Reads the key only when there are entries besides the client's secret.
-fn client_kept(ctx: &Ctx) -> Result<Option<String>, CliError> {
+fn client_kept(ctx: &Ctx, cfg: &Config) -> Result<Option<String>, CliError> {
     let files = ctx.vault.count()?;
     if files == usize::from(ctx.vault.contains(vault::CLIENT_SECRET)?) {
         return Ok(None);
@@ -469,11 +466,21 @@ fn client_kept(ctx: &Ctx) -> Result<Option<String>, CliError> {
             )))
         }
     };
-    let signins: Vec<&str> = names
+    // By the name its profile has now; one no profile has keeps its storage
+    // name, as `profiles leftovers` shows it.
+    let held = |entry: &str| {
+        let of = |n: &&ProfileName| {
+            ProfileUse::of(&cfg.profiles, (*n).clone()).is_ok_and(|p| p.signin == entry)
+        };
+        cfg.profiles.names().find(of).map(ToString::to_string)
+    };
+    let signins: Vec<String> = names
         .iter()
         .filter_map(|n| match n.as_str() {
-            vault::SIGNIN => Some("the one from before profiles"),
-            n => n.strip_suffix("/signin"),
+            vault::SIGNIN => Some("the one from before profiles".to_string()),
+            n => n
+                .strip_suffix("/signin")
+                .map(|storage| held(n).unwrap_or_else(|| storage.to_string())),
         })
         .collect();
     if !signins.is_empty() {

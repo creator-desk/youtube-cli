@@ -1,0 +1,12 @@
+{
+  "client_id": "000-test.apps.googleusercontent.com",
+  "channel": {
+    "id": "UCtestchannel00000000001",
+    "title": "Earlier Channel",
+    "uploads": "UUtestchannel00000000001",
+    "scopes": [
+      "youtube.upload",
+      "youtube.force-ssl"
+    ]
+  }
+}

@@ -9,7 +9,7 @@
 //! file resumes an open entry and refuses a done one unless `--again`.
 //!
 //! Each profile keeps its own ledger, under the prefix its account gives
-//! (`<profile>/upload/`, or `upload/` for the adopted earlier sign-in): a
+//! (`<storage name>/upload/`, or `upload/` for the adopted earlier sign-in): a
 //! file posted to one channel is not posted to another.
 
 use std::io::Read;

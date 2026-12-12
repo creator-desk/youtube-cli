@@ -42,7 +42,7 @@ pub enum Command {
     #[command(subcommand)]
     Auth(AuthCmd),
     /// The profiles (one channel each) this install keeps: list, add,
-    /// rename, remove, adopt. Needs no --profile.
+    /// rename, remove, adopt, leftovers. Needs no --profile.
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// The signed-in channel: its id, handle, address, description,

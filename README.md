@@ -24,7 +24,7 @@ is not picked for you. Without it a command exits 2, listing the profiles.
 ```sh
 youtube profiles list                 # the names
 youtube profiles add home             # then: youtube --profile home auth login
-youtube profiles rename home brand
+youtube profiles rename home brand    # keeps its sign-in and upload ledger
 youtube profiles remove brand         # asks first; --force to skip
 youtube profiles adopt work           # names the sign-in kept before profiles
 ```
@@ -34,8 +34,16 @@ set-client`, `self-update` and `completions` need no profile. The OAuth
 client and the defaults for new posts (`config`) are shared: every profile
 signs in through the same Google Cloud project, and so shares its quota.
 
-A profile's sign-in and upload ledger are vault entries under its name, so
-adding a profile asks the Keychain for nothing new. An install from before
+A profile's sign-in and upload ledger are vault entries, so adding a profile
+asks the Keychain for nothing new. They are kept under the profile's storage
+name, which it gets when it is added and keeps through renames. A profile
+removed and added again under the same name is a new one, with neither. A
+profile made before storage names is kept under the name it had then, and
+goes on working as it is. `youtube profiles leftovers` lists what is kept
+under a storage name no profile has, and `--remove <STORAGE_NAME>` removes
+it.
+
+An install from before
 profiles had one sign-in; `youtube profiles adopt <NAME>` names it, leaving
 it where it is (no Keychain dialog, no new sign-in). Adopt it before adding
 profiles: its upload ledger is what stops a video posted before from being
@@ -52,7 +60,7 @@ only before the first profile is added, so adopt first.
 | `auth logout [--keep-grant] [--forget]` | Remove the sign-in and revoke it at Google | `auth-logout/v1` |
 | `auth set-client --json-stdin` | Store the OAuth client from Google's JSON file | `auth-set-client/v1` |
 | `auth key` | Read the vault's key from the Keychain and say whether macOS asked | `auth-key/v1` |
-| `profiles list\|add\|rename\|remove\|adopt` | The profiles, one channel each (no `--profile`) | `profile-list/v1`, `profile-change/v1` |
+| `profiles list\|add\|rename\|remove\|adopt\|leftovers` | The profiles, one channel each, and what is kept for none of them (no `--profile`) | `profile-list/v1`, `profile-change/v1`, `profile-leftovers/v1`, `profile-leftover-removed/v1` |
 | `channel [show]` | The channel's id, handle, address, description, keywords and counts | `channel/v1` |
 | `channel set --description-file <F> [--keyword K]…` | Change the channel's description, keywords or default language, keeping its other settings | `channel-update/v1` |
 | `accounts list` | The channel as a `social/v1` account | `account-list/v1` |

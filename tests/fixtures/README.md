@@ -2,6 +2,11 @@
 
 The YouTube Data API v3 and Google OAuth answers the tests run against.
 
+`upgrade/` holds configs instead, not answers: `config-0.1.json` as 0.1.x
+writes it, and `config-profiles.json` as the first builds with profiles did,
+before storage names (`work` adopted the earlier sign-in, `home` signed in
+itself).
+
 ## Where they come from
 
 Built on 2026-12-09 from the resources and error shapes documented in the

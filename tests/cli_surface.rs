@@ -100,6 +100,7 @@ fn every_help_page_renders() {
         vec!["profiles", "rename"],
         vec!["profiles", "remove"],
         vec!["profiles", "adopt"],
+        vec!["profiles", "leftovers"],
         vec!["channel"],
         vec!["channel", "show"],
         vec!["channel", "set"],

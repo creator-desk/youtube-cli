@@ -1,0 +1,28 @@
+{
+  "client_id": "000-test.apps.googleusercontent.com",
+  "channel": {
+    "id": "UCtestchannel00000000001",
+    "title": "Earlier Channel",
+    "uploads": "UUtestchannel00000000001",
+    "scopes": [
+      "youtube.upload",
+      "youtube.force-ssl"
+    ]
+  },
+  "profiles": {
+    "home": {
+      "channel": {
+        "id": "UCtestchannel00000000002",
+        "title": "Home Channel",
+        "uploads": "UUtestchannel00000000002",
+        "scopes": [
+          "youtube.upload",
+          "youtube.force-ssl"
+        ]
+      }
+    },
+    "work": {
+      "legacy_credential": "signin"
+    }
+  }
+}

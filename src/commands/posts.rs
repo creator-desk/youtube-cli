@@ -8,7 +8,7 @@ use pk_cli_core::{confirm, output, CliError};
 use pk_cli_social::PostCreate;
 use serde_json::{json, Map, Value};
 
-use super::{check_id, size, to_json, transport, Ctx, ProfileUse, BIN};
+use super::{check_id, size, to_json, transport, Ctx, BIN};
 use crate::cli::{CreateArgs, ListArgs, PostsCmd};
 use crate::config::Config;
 use crate::google;
@@ -350,21 +350,22 @@ fn send<T: Transport>(
 }
 
 /// Record an opened upload before any of the file is sent. The profile must
-/// still be what this run resolved at its start: a rename or removal
-/// meanwhile moved or deleted its ledger, and a record written under the old
-/// name is one no later run would look at, so the file could post twice.
+/// still be the one this run resolved at its start: a removal meanwhile
+/// deleted its ledger, and a record written after it is one no later run would
+/// look at, so the file could post twice. A rename leaves the ledger where it
+/// is.
 ///
-/// `profiles rename` and `remove` hold the same refresh lock while they move
-/// or delete the entries, and change the config only afterwards. The sign-in's
-/// file shows the first (it goes with the ledger, and is looked for without
-/// reading the key), the config the second.
+/// `profiles remove` holds the same refresh lock from before the entries go
+/// until the profile is out of the config. One that had to stop in between
+/// left the profile in the config with its sign-in gone, which its file shows
+/// without the key being read.
 fn record_open(ctx: &Ctx, entry: &Entry) -> Result<(), CliError> {
     ctx.lock.hold(|| {
         ctx.update_config(|cfg| {
             let prof = ctx.unchanged(cfg)?;
             if !ctx.vault.contains(&prof.signin)? {
                 return Err(CliError::Other(format!(
-                    "profile `{}` was signed out, renamed or removed while this command ran; \
+                    "profile `{}` was signed out or removed while this command ran; \
                      nothing of the video was sent",
                     prof.name
                 ))
@@ -377,21 +378,18 @@ fn record_open(ctx: &Ctx, entry: &Entry) -> Result<(), CliError> {
     })
 }
 
-/// Record a finished upload where its open record is now: a rename while the
-/// file was going up took the record along.
+/// Record a finished upload over its open record, also when the profile was
+/// signed out while the file was going up.
 fn record_done(ctx: &Ctx, entry: &Entry, session: Option<&str>) -> Result<(), CliError> {
     let found = ctx.lock.hold(|| {
         ctx.update_config(|cfg| {
-            for name in cfg.profiles.names() {
-                let prof = ProfileUse::of(&cfg.profiles, name.clone());
-                let open = ledger::load(ctx.vault.as_ref(), &prof.uploads, &entry.sha256);
-                if matches!(open, Ok(Some(e)) if e.session.is_some() && e.session.as_deref() == session)
-                {
-                    ledger::save(ctx.vault.as_ref(), &prof.uploads, entry)?;
-                    return Ok(true);
-                }
+            let prof = ctx.unchanged(cfg)?;
+            let open = ledger::load(ctx.vault.as_ref(), &prof.uploads, &entry.sha256);
+            let ours = matches!(open, Ok(Some(e)) if e.session.is_some() && e.session.as_deref() == session);
+            if ours {
+                ledger::save(ctx.vault.as_ref(), &prof.uploads, entry)?;
             }
-            Ok(false)
+            Ok(ours)
         })
     })?;
     if found {

@@ -6,11 +6,14 @@
 //! - [`CLIENT_SECRET`]: the OAuth client's secret (`auth set-client`). One
 //!   for every profile: the client belongs to the Google Cloud project, and
 //!   every channel signs in through it.
-//! - `<profile>/signin`: a profile's sign-in, its
+//! - `<storage name>/signin`: a profile's sign-in, its
 //!   `pk_cli_auth::oauth::TokenSet` as JSON.
-//! - `<profile>/upload/<key>`: one upload in progress or done
+//! - `<storage name>/upload/<key>`: one upload in progress or done
 //!   (`crate::ledger`). Its session URI lets anyone holding it send bytes
 //!   into the upload, so it is kept here and not in a plain file.
+//!
+//! A profile's storage name is cli-common's `Profiles::stored`: it gets one
+//! when it is added, and a rename leaves it.
 //!
 //! The profile that adopted the sign-in kept before profiles existed
 //! (`profiles adopt`) keeps using that sign-in's entries where they were:
@@ -21,6 +24,10 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use pk_cli_auth::oauth::TokenSet;
+use pk_cli_auth::profile::{remove_vault_leftover, vault_leftovers};
+use pk_cli_auth::vault::ProfileRemoval;
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{StorageName, StoredProfile};
 use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::Secret;
 
@@ -28,11 +35,11 @@ use pk_cli_secrets::Secret;
 pub const CLIENT_SECRET: &str = "client/secret";
 
 /// The vault entry holding the sign-in kept before profiles existed, which
-/// `profiles adopt` names; a profile's own is `<profile>/signin`.
+/// `profiles adopt` names; a profile's own is `<storage name>/signin`.
 pub const SIGNIN: &str = "signin";
 
 /// The prefix of the upload ledger kept before profiles existed; a
-/// profile's own is `<profile>/upload/`.
+/// profile's own is `<storage name>/upload/`.
 pub const UPLOAD_PREFIX: &str = "upload/";
 
 /// Profile names that would share a prefix with an entry kept outside any
@@ -58,13 +65,14 @@ pub trait Vault: Send + Sync {
     /// Where the entries' files are, for a message about ones only their
     /// owner can remove.
     fn place(&self) -> String;
-    /// Move every `<from>/…` entry to `<to>/…`.
-    fn rename_profile(&self, from: &str, to: &str) -> Result<ProfileMove, CliError>;
-    /// Remove every `<name>/…` entry.
-    fn remove_profile(&self, name: &str) -> Result<ProfileMove, CliError>;
+    /// Remove the entries of a profile being removed: those under its
+    /// storage name, and the sign-in it adopted.
+    fn remove_owned(&self, gone: &StoredProfile) -> Result<ProfileRemoval, CliError>;
+    /// Every storage name with entries, and which prefixes are no
+    /// profile's ([`RESERVED_PROFILES`]).
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError>;
+    fn remove_leftover(&self, left: &Leftover) -> Result<ProfileRemoval, CliError>;
 }
-
-pub use pk_cli_auth::vault::ProfileMove;
 
 impl Vault for pk_cli_auth::vault::Vault {
     fn read(&self, name: &str) -> Result<Option<Secret>, CliError> {
@@ -104,11 +112,14 @@ impl Vault for pk_cli_auth::vault::Vault {
     fn place(&self) -> String {
         self.dir().display().to_string()
     }
-    fn rename_profile(&self, from: &str, to: &str) -> Result<ProfileMove, CliError> {
-        pk_cli_auth::vault::Vault::rename_profile(self, from, to)
+    fn remove_owned(&self, gone: &StoredProfile) -> Result<ProfileRemoval, CliError> {
+        pk_cli_auth::vault::Vault::remove_owned(self, gone)
     }
-    fn remove_profile(&self, name: &str) -> Result<ProfileMove, CliError> {
-        pk_cli_auth::vault::Vault::remove_profile(self, name)
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        vault_leftovers(self, args, RESERVED_PROFILES, found)
+    }
+    fn remove_leftover(&self, left: &Leftover) -> Result<ProfileRemoval, CliError> {
+        remove_vault_leftover(self, left)
     }
 }
 
@@ -153,6 +164,14 @@ impl MemoryVault {
     pub fn is_empty(&self) -> bool {
         self.items().is_empty()
     }
+
+    fn remove_under(&self, storage: &StorageName) -> usize {
+        let prefix = storage.entry("");
+        let mut items = self.items();
+        let before = items.len();
+        items.retain(|n, _| !n.starts_with(&prefix));
+        before - items.len()
+    }
 }
 
 impl Vault for MemoryVault {
@@ -183,38 +202,29 @@ impl Vault for MemoryVault {
     fn place(&self) -> String {
         "memory".into()
     }
-    fn rename_profile(&self, from: &str, to: &str) -> Result<ProfileMove, CliError> {
-        let (from, to) = (format!("{from}/"), format!("{to}/"));
-        let mut items = self.items();
-        let sources: Vec<String> = items
-            .keys()
-            .filter(|n| n.starts_with(&from))
-            .cloned()
-            .collect();
-        for name in &sources {
-            let target = format!("{to}{}", &name[from.len()..]);
-            if items.get(&target).is_some_and(|v| v != &items[name]) {
-                return Err(CliError::Usage(format!(
-                    "the vault already holds a different `{target}`"
-                )));
-            }
-        }
-        for name in &sources {
-            let value = items.remove(name).unwrap_or_default();
-            items.insert(format!("{to}{}", &name[from.len()..]), value);
-        }
-        Ok(ProfileMove {
-            moved: sources.len(),
+    fn remove_owned(&self, gone: &StoredProfile) -> Result<ProfileRemoval, CliError> {
+        let adopted = gone
+            .legacy_credential()
+            .is_some_and(|entry| self.items().remove(entry).is_some());
+        Ok(ProfileRemoval {
+            removed: self.remove_under(gone.storage()) + usize::from(adopted),
             unreadable: 0,
         })
     }
-    fn remove_profile(&self, name: &str) -> Result<ProfileMove, CliError> {
-        let prefix = format!("{name}/");
-        let mut items = self.items();
-        let before = items.len();
-        items.retain(|n, _| !n.starts_with(&prefix));
-        Ok(ProfileMove {
-            moved: before - items.len(),
+    fn leftovers(&self, _args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        for prefix in RESERVED_PROFILES {
+            found.reserve(prefix);
+        }
+        for name in self.names()? {
+            if let Some((first, _)) = name.split_once('/') {
+                found.entry(StorageName::parse(first)?);
+            }
+        }
+        Ok(())
+    }
+    fn remove_leftover(&self, left: &Leftover) -> Result<ProfileRemoval, CliError> {
+        Ok(ProfileRemoval {
+            removed: self.remove_under(&left.storage_name),
             unreadable: 0,
         })
     }

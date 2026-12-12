@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use pk_cli_auth::oauth::{TokenResponse, TokenSet};
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_config::profile::ProfileName;
+use pk_cli_auth::vault::ProfileRemoval;
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{ProfileName, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::transport::{HttpRequest, HttpResponse, Transport};
 use pk_cli_core::{CliError, CommonArgs};
@@ -27,7 +29,8 @@ pub const BASE: &str = "http://127.0.0.1:9";
 pub const CHANNEL: &str = "UCtestchannel00000000001";
 pub const UPLOADS: &str = "UUtestchannel00000000001";
 pub const CLIENT_ID: &str = "000-test.apps.googleusercontent.com";
-/// The profile every test context acts as, and its vault entries.
+/// The profile every test context acts as, and its vault entries. It is one
+/// from before storage names, kept under its own name.
 pub const TEST_PROFILE: &str = "work";
 pub const SIGNIN: &str = "work/signin";
 pub const UPLOADS_PREFIX: &str = "work/upload/";
@@ -487,9 +490,10 @@ pub fn ctx(dir: &Path) -> (Ctx, Arc<MemoryVault>) {
         ..Config::default()
     };
     let mut cfg = cfg;
-    cfg.profiles.add(ProfileName::parse(TEST_PROFILE).unwrap());
+    cfg.profiles
+        .add_keyed_by_name(ProfileName::parse(TEST_PROFILE).unwrap());
     store.save(&cfg).unwrap();
-    let profile = ProfileUse::of(&cfg.profiles, ProfileName::parse(TEST_PROFILE).unwrap());
+    let profile = ProfileUse::of(&cfg.profiles, ProfileName::parse(TEST_PROFILE).unwrap()).unwrap();
     vault
         .write(vault::CLIENT_SECRET, &Secret::new("test-client-secret"))
         .unwrap();
@@ -586,11 +590,14 @@ impl Vault for SignedInAgain {
     fn place(&self) -> String {
         self.inner.place()
     }
-    fn rename_profile(&self, from: &str, to: &str) -> Result<vault::ProfileMove, CliError> {
-        self.inner.rename_profile(from, to)
+    fn remove_owned(&self, gone: &StoredProfile) -> Result<ProfileRemoval, CliError> {
+        self.inner.remove_owned(gone)
     }
-    fn remove_profile(&self, name: &str) -> Result<vault::ProfileMove, CliError> {
-        self.inner.remove_profile(name)
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        self.inner.leftovers(args, found)
+    }
+    fn remove_leftover(&self, left: &Leftover) -> Result<ProfileRemoval, CliError> {
+        self.inner.remove_leftover(left)
     }
 }
 
