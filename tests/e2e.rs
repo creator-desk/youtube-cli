@@ -1995,6 +1995,40 @@ fn a_logout_without_the_lock_still_revokes() {
     }
 }
 
+/// As above, with another sign-in stored while Google is told of the first: the
+/// delete finds that one, and it is revoked too before the lock is the error.
+#[test]
+fn a_logout_without_the_lock_revokes_what_was_stored_meanwhile() {
+    let dir = temp_dir();
+    let (mut ctx, vault) = signed_in(&dir);
+    let path = dir.join("refresh.lock");
+    let at = || pk_cli_auth::refresh_lock::RefreshLock::at(&path);
+    ctx.lock = at().wait_at_most(std::time::Duration::from_millis(50));
+    let first = std::cell::Cell::new(true);
+    let t = Meanwhile {
+        google: FakeGoogle::new(),
+        during: |_: &_| {
+            if first.replace(false) {
+                vault.write(SIGNIN, &other_signin()).unwrap();
+            }
+        },
+    };
+    let args = LogoutArgs {
+        keep_grant: false,
+        forget: false,
+    };
+    let e = at()
+        .hold(|| Ok(auth::logout_doc(&ctx, &args, &t)))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 5, "{e}");
+    assert!(!vault.contains(SIGNIN).unwrap());
+    assert_eq!(
+        t.google.state.borrow().revoked,
+        ["1//test-refresh-token", "1//test-refresh-token-other"]
+    );
+}
+
 /// Google, with the address that revokes out of reach.
 struct RevokeFails<'a>(&'a FakeGoogle);
 
