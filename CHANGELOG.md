@@ -51,9 +51,11 @@ shared by every profile.
 - A lost config no longer lets a video go out twice. An upload record names
   its channel, and `posts create` refuses (exit 2) a file that a ledger no
   profile has says went to the same channel; `--again` posts it. A record
-  without a channel, or one that does not read, is a warning on stderr.
-  `posts uploads` lists such a post, only for this profile's channel, with
-  `ownerless` true, its `storage_name` and its `channel_id`, and `posts recover
+  without a channel, or one that does not read, is a warning on stderr;
+  `ownerless_uploads` in `--json` lists the first kind. Every refusal and
+  warning about an earlier post now comes before the question. `posts uploads`
+  lists a refused post, only for this profile's channel, with `ownerless`
+  true, its `storage_name` and its `channel_id`, and `posts recover
   <STORAGE_NAME>` (`upload-ledger-recovered/v1`) adds that ledger to the
   profile's. `profiles add` says so when the vault holds entries and the
   config no profile. See "A lost config" in the README.

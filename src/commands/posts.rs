@@ -207,14 +207,15 @@ pub fn create_doc<T: Transport>(ctx: &Ctx, a: &CreateArgs, t: &T) -> Result<Valu
     }
     let channel = ctx.channel()?;
     ctx.client_id(&cfg)?;
-    confirm::gate(&ctx.common, a.force, &prompt(&d, &channel.title))?;
 
+    // What the ledgers refuse or warn of is said before the question.
     let sha = ledger::sha256_file(&d.file)?;
     let details = ledger::sha256_text(&d.resource().to_string());
-    let s = ctx.session(t)?;
     let own = ledger_entry(ctx, &sha)?;
+    let before = own.clone();
+    let mut doubts = Vec::new();
     if own.is_none() && !a.again {
-        refuse_repeat(ctx, &sha, &channel.id, &d.file)?;
+        doubts = refuse_repeat(ctx, &sha, &channel.id, &d.file)?;
     }
     let mut entry = match own {
         Some(e) if e.video_id.is_some() && !a.again => {
@@ -259,6 +260,19 @@ pub fn create_doc<T: Transport>(ctx: &Ctx, a: &CreateArgs, t: &T) -> Result<Valu
         },
     };
     let resumed = entry.session.is_some();
+    confirm::gate(&ctx.common, a.force, &prompt(&d, &channel.title))?;
+    // The question can stand for long.
+    if ledger_entry(ctx, &sha)? != before {
+        return Err(CliError::Other(format!(
+            "another command uploaded {} while this one waited; nothing was sent",
+            d.file.display()
+        ))
+        .with_remedy(format!(
+            "`{}` shows it",
+            ctx.profile()?.command("posts uploads")
+        )));
+    }
+    let s = ctx.session(t)?;
     let video = send(ctx, &s, &d, &mut entry)?;
     let id = youtube::text(&video["id"])
         .ok_or_else(|| CliError::Upstream("YouTube finished the upload without an id".into()))?;
@@ -313,6 +327,7 @@ pub fn create_doc<T: Transport>(ctx: &Ctx, a: &CreateArgs, t: &T) -> Result<Valu
         ("resumed", json!(resumed)),
         ("verified", json!(verified)),
         ("sha256", json!(sha)),
+        ("ownerless_uploads", json!(doubts)),
     ]);
     to_json(&pc)
 }
@@ -665,8 +680,8 @@ fn unread(problems: &[String]) -> String {
 /// after the config was lost or made anew: the same post, whoever the ledger
 /// was. One that does not name its channel may be another account's, so it is
 /// only said; so is what could not be read. Also with `--quiet`, as a post
-/// cannot be taken back.
-fn refuse_repeat(ctx: &Ctx, sha: &str, channel: &str, file: &Path) -> Result<(), CliError> {
+/// cannot be taken back. Returns the uploads it said so of.
+fn refuse_repeat(ctx: &Ctx, sha: &str, channel: &str, file: &Path) -> Result<Vec<Value>, CliError> {
     let mut lost = ownerless(ctx, &ctx.config()?, Some(sha));
     lost.entries
         .retain(|(_, e)| e.video_id.is_some() || e.session.is_some());
@@ -704,7 +719,13 @@ fn refuse_repeat(ctx: &Ctx, sha: &str, channel: &str, file: &Path) -> Result<(),
             None => ledger::UPLOAD_UNFINISHED,
         }));
     }
+    let mut doubts = Vec::new();
     for (storage, e) in lost.entries.iter().filter(|(_, e)| e.channel.is_none()) {
+        let mut doubt = json!({ "storage_name": storage });
+        if let Some(id) = &e.video_id {
+            doubt["video_id"] = json!(id);
+        }
+        doubts.push(doubt);
         eprintln!(
             "warning: {}. It does not say to which channel. If it was this one, {}",
             what(storage, e),
@@ -714,7 +735,7 @@ fn refuse_repeat(ctx: &Ctx, sha: &str, channel: &str, file: &Path) -> Result<(),
     if !lost.problems.is_empty() {
         eprintln!("warning: {}", unread(&lost.problems));
     }
-    Ok(())
+    Ok(doubts)
 }
 
 fn recover(ctx: &Ctx, from: &str) -> Result<(), CliError> {

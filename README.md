@@ -59,9 +59,14 @@ made anew or put back from before the profile was added, a profile added
 again has no sign-in and an empty upload ledger. `posts create` still refuses
 (exit 2) a file that a ledger no profile has says went to the same channel,
 unless `--again`. A ledger entry written before 0.2.0 does not name its
-channel, so there it only warns. To give the profile its ledger back:
+channel, so there it only warns and lists it in `ownerless_uploads`. To give the profile its ledger back:
 
-1. `youtube profiles add work`, if `work` is not there, and sign in again.
+1. `youtube profiles add work`, if `work` is not there, and sign in again
+   (after `auth set-client` when the OAuth client went with the config). For
+   the profile that had adopted the sign-in from before profiles, run `youtube
+   profiles adopt work` instead of `add`: that gives it its ledger too, and it
+   is done. If it was added already, `youtube --profile work posts recover
+   upload` takes that ledger over.
 2. `youtube profiles leftovers` lists the earlier storage name, say
    `work.0a1b2c3d4e5f6a7b`.
 3. `youtube --profile work posts recover work.0a1b2c3d4e5f6a7b` adds that

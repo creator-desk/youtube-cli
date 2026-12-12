@@ -1944,6 +1944,50 @@ fn a_lost_configs_ledger_refuses_a_repeat_and_is_recovered() {
     assert_eq!(posts::recover_doc(&ctx, &own).unwrap_err().exit_code(), 2);
 }
 
+/// The README's "A lost config" for the profile that had adopted the sign-in
+/// from before profiles: `adopt` gives it its ledger back. With `work` added
+/// instead, `posts recover upload` does.
+#[test]
+fn a_lost_config_gives_the_adopted_ledger_back() {
+    for adopt in [true, false] {
+        let dir = temp_dir();
+        let file = video_file(&dir, "clip.mp4", 1000);
+        let (mut ctx, vault) = signed_in(&dir);
+        let channel = ctx.channel().unwrap();
+        let signin = vault.read(SIGNIN).unwrap().unwrap();
+        let make = |ctx: &mut Ctx, adopt: bool| {
+            ctx.update_config(|c| {
+                c.profiles.remove(&profile("work"));
+                if adopt {
+                    c.profiles.adopt_legacy(profile("work"), yvault::SIGNIN)?;
+                } else {
+                    c.profiles.add(profile("work"));
+                }
+                Ok(())
+            })
+            .unwrap();
+            require_work(ctx);
+            let entry = &ctx.profile().unwrap().signin;
+            vault.write(entry, &signin).unwrap();
+            ctx.set_channel(Some(channel.clone())).unwrap();
+        };
+        let g = FakeGoogle::new();
+        make(&mut ctx, true);
+        posts::create_doc(&ctx, &create_args(&file), &g).unwrap();
+        make(&mut ctx, adopt);
+        let e = posts::create_doc(&ctx, &create_args(&file), &g).unwrap_err();
+        assert_eq!(e.to_json()["error"]["reason"], "already_posted");
+        assert_eq!(
+            e.to_string().contains("posts recover upload"),
+            !adopt,
+            "{e}"
+        );
+        if !adopt {
+            assert_eq!(posts::recover_doc(&ctx, "upload").unwrap()["added"], 1);
+        }
+    }
+}
+
 /// Only a record of this channel refuses; one of another channel, or one that
 /// names none, does not, and neither does anything with `--again`.
 #[test]
@@ -1988,8 +2032,29 @@ fn a_lost_ledger_refuses_only_what_went_to_this_channel() {
         let mut args = create_args(&file);
         args.again = again;
         let g = FakeGoogle::new();
+        let unnamed = ledger::load(
+            ctx.vault.as_ref(),
+            UPLOADS_PREFIX,
+            &ledger::sha256_file(&file).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        // With nobody to ask, a refusal still comes before the question.
+        args.force = false;
+        let e = posts::create_doc(&ctx, &args, &g).unwrap_err();
+        assert_eq!(e.exit_code(), if refused { 2 } else { 6 }, "{e}");
+        args.force = true;
         match posts::create_doc(&ctx, &args, &g) {
-            Ok(_) => assert!(!refused),
+            Ok(doc) => {
+                assert!(!refused);
+                let said = match unnamed.channel {
+                    None => serde_json::json!([
+                        { "storage_name": "work", "video_id": unnamed.video_id }
+                    ]),
+                    Some(_) => serde_json::json!([]),
+                };
+                assert_eq!(doc["ownerless_uploads"], said);
+            }
             Err(e) => {
                 assert!(refused, "{e}");
                 assert_eq!(e.to_json()["error"]["reason"].as_str(), reason);
