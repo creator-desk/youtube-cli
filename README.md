@@ -70,11 +70,14 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 2. `youtube profiles leftovers` lists the earlier storage name, say
    `work.0a1b2c3d4e5f6a7b`.
 3. `youtube --profile work posts recover work.0a1b2c3d4e5f6a7b` adds that
-   ledger's entries to the profile's own. What was posted since the loss
-   stays in it. Running it twice changes nothing.
+   ledger's entries to the profile's own, those of the profile's channel
+   only. What was posted since the loss stays in it. Running it twice changes
+   nothing. Entries from before 0.2.0 name no channel: `--without-channel`
+   takes those too, if you know that the ledger was this channel's. It says
+   what it left and why.
 4. `youtube profiles leftovers --remove work.0a1b2c3d4e5f6a7b` then deletes the
-   earlier ledger and sign-in. Do this last: before step 3 it deletes the
-   only record of those posts.
+   earlier ledger and sign-in. Do this last, with nothing left out of step 3
+   that you need: it deletes the only record of those posts.
 
 ## Commands
 
@@ -197,7 +200,12 @@ youtube --profile work posts create short.mp4 --caption "Hearth" --privacy publi
   this command cannot resume it: it has other details, or the record is in a
   ledger no profile has. The message says what to run. `posts uploads` lists
   the ledger; `posts forget <SHA256>` removes an entry and touches nothing on
-  YouTube.
+  YouTube. Posts to this channel in a ledger no profile has are listed too
+  (`ownerless`, and `kept_under` in the table); `posts forget` does not remove
+  those. An open upload is finished only as the channel it was begun on.
+- **The channel is checked with YouTube** right before an upload or a reply
+  is sent. A sign-in for another channel than the profile's, also one stored
+  while the command asked, stops it (exit 3, reason `account_mismatch`).
 - The result is read back from YouTube before it is reported. It gives the
   video's id, its address (`/shorts/<id>` for a Short) and its status:
   `processing`, `published`, `private` or `scheduled`.
@@ -261,7 +269,7 @@ The `social/v1` profile. Every document reads back through
 | `comment/v1`, the items of `comment-list/v1` | `platform`, `post_id`, `comment_id`, `author`, `author_id`, `text`, `created_at`, `likes`, `yours`, `url`, `answered` (left out when the thread's replies could not all be read and none of ours is among those that were), `our_reply`, `replies`, `replies_cut`, `held_for_review` |
 | `comment-unanswered/v1` | `posts_checked`, `unanswered` (`platform`, `post_id`, `post_url`, `post`, `comment_id`, `author`, `author_id`, `text`, `created_at`, `replies_cut`), `truncated`, `cut_posts`, `failed_posts`, `held_for_review` |
 | `comment-reply/v1` | `platform`, `post_id`, `comment_id`, `reply_id`, `text`, `url`, `dry_run`; YouTube adds `parent_id`, `in_reply_to`, `created_at`, `held_for_review` |
-| `post-create/v1` | `platform`, `id`, `url`, `status` (`scheduled`, `private`, `published`, `processing` or `dry_run`), `dry_run`, `scheduled_at`, `caption`, `video`; YouTube adds `title`, `privacy`, `visibility`, `upload_status`, `resumed`, `verified`, `sha256` |
+| `post-create/v1` | `platform`, `id`, `url`, `status` (`scheduled`, `private`, `published`, `processing` or `dry_run`), `dry_run`, `scheduled_at`, `caption`, `video`; YouTube adds `title`, `privacy`, `visibility`, `upload_status`, `resumed`, `verified`, `sha256`, `ownerless_uploads` (not on a dry run: earlier uploads of the file, in ledgers no profile has, that name no channel; each has `storage_name` and, if it finished, `video_id`; normally empty) |
 | `account/v1`, the items of `account-list/v1` | `platform`, `id`, `name`, `handle`, `url`, `followers`, `following`, `posts`; YouTube adds `views` |
 
 `channel set` prints `channel-update/v1`, which is this CLI's own and not part

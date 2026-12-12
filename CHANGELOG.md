@@ -53,16 +53,29 @@ shared by every profile.
   profile has says went to the same channel; `--again` posts it. A record
   without a channel, or one that does not read, is a warning on stderr;
   `ownerless_uploads` in `--json` lists the first kind. Every refusal and
-  warning about an earlier post now comes before the question. `posts uploads`
-  lists a refused post, only for this profile's channel, with `ownerless`
-  true, its `storage_name` and its `channel_id`, and `posts recover
-  <STORAGE_NAME>` (`upload-ledger-recovered/v1`) adds that ledger to the
-  profile's. `profiles add` says so when the vault holds entries and the
+  warning about an earlier post comes before the question, and after the
+  check for `--force` or a terminal (exit 6), which reads nothing. `posts
+  uploads` lists a refused post, only for this profile's channel, with
+  `ownerless` true, its `storage_name` and its `channel_id`, and in its table
+  with `kept_under`. `posts recover <STORAGE_NAME>`
+  (`upload-ledger-recovered/v1`) adds that ledger's entries of the profile's
+  channel to its own; `--without-channel` adds those that name none, without
+  their open uploads. It counts what it left. `profiles add` says so when the vault holds entries and the
   config no profile. See "A lost config" in the README.
 - Refusals of `posts create` (exit 2) carry a reason: `already_posted` for a
   file already posted, `upload_unfinished` for one whose upload began and did
   not finish and that this command cannot resume, and `category_invalid` for a
   `--category` that is no category id.
+- An upload and a reply check with YouTube that the sign-in is for the
+  profile's channel right before they are sent (1 unit). Another channel's is
+  refused: exit 3, reason `account_mismatch`. So is one that another command
+  stored while this one ran, at the next renewal. An upload left open on one
+  channel is not finished as another.
+- `auth logout` revokes the sign-in it deletes, also one that another command
+  stored while it waited for the lock.
+- With the Keychain's dialog denied or not answered, or the Keychain not
+  reached, `profiles remove` and `auth logout` stop with nothing changed. Only
+  a key that is lost lets them go on.
 - `profiles remove` and `auth logout` work with the vault's key lost.
   `profiles remove` then leaves the upload ledger and says so; `auth logout`
   says that the grant is still there at Google (`revoke_error`).

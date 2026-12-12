@@ -94,7 +94,8 @@ requirements.</p>
     It keeps the upload record.</li>
   <li><code>youtube profiles remove &lt;NAME&gt;</code> deletes a profile with
     its sign-in, its upload record and its channel from your computer, without
-    revoking the sign-in at Google. For the profile that adopted the sign-in
+    revoking the sign-in at Google. If the store's key has been lost, the
+    upload record is left in the store, and the command says so. For the profile that adopted the sign-in
     of an older version it also deletes the copy of the earlier settings.
     A plain <code>auth logout</code> leaves that copy.</li>
   <li><code>youtube profiles leftovers</code> lists what is still stored for

@@ -194,16 +194,7 @@ pub fn set_doc<T: Transport>(
     let item = youtube::my_channel_item(&s)?;
     let mut units = 1;
     let info = youtube::channel_info(&item)?;
-    if info.id != channel.id {
-        return Err(CliError::Auth(format!(
-            "the sign-in reads as channel {}, but the config names {}",
-            info.id, channel.id
-        ))
-        .with_remedy(format!(
-            "`{}` as the channel's owner",
-            ctx.profile()?.login()
-        )));
-    }
+    ctx.check_channel(&info.id, &channel.id)?;
     let before = Settings::read(&item);
     let after = change.apply(&before);
     let changed = branding::changed(&before, &after);

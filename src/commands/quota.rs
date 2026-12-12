@@ -10,8 +10,8 @@ use crate::google::{DAILY_UNITS, DAILY_UPLOADS};
 pub const COSTS: &[(&str, &str, &str)] = &[
     (
         "posts create",
-        "videos.insert, videos.list",
-        "1 upload of the daily uploads, and 2 units",
+        "channels.list, videos.insert, videos.list",
+        "1 upload of the daily uploads, and 3 units",
     ),
     (
         "posts list",
@@ -32,7 +32,7 @@ pub const COSTS: &[(&str, &str, &str)] = &[
     (
         "comments reply",
         "comments.list, commentThreads.list, comments.insert",
-        "50 units, and about 4 to check and read back",
+        "50 units, and about 5 to check and read back",
     ),
     ("channel, accounts list", "channels.list", "1 unit"),
     (

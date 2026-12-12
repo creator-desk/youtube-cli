@@ -26,6 +26,9 @@ pub const QUOTA_EXCEEDED: Reason = Reason::Provider("quota_exceeded");
 pub const UPLOAD_LIMIT: Reason = Reason::Provider("upload_limit_exceeded");
 /// The sign-in lacks a scope the call needs.
 pub const MISSING_SCOPE: Reason = Reason::Provider("missing_scope");
+/// The sign-in acts as another channel than the one the run is for: the
+/// config's record, or the one the profile had when the run started.
+pub const ACCOUNT_MISMATCH: Reason = Reason::Provider("account_mismatch");
 /// The Google account has no YouTube channel.
 pub const NO_CHANNEL: Reason = Reason::Provider("no_channel");
 /// The video's comments are turned off (made-for-kids videos always are).
@@ -81,6 +84,9 @@ pub struct Session<'a, T: Transport> {
     /// sign-in's vault entry.
     pub profile: ProfileUse,
     tokens: RefCell<TokenSet>,
+    /// The channel the run is for. A sign-in stored meanwhile, which a
+    /// renewal picks up, has to act as it.
+    pub channel: Option<String>,
     /// How a wait between tries is spent; the tests pass one that returns.
     pub sleep: fn(Duration),
 }
@@ -110,6 +116,7 @@ impl<'a, T: Transport> Session<'a, T> {
             upload_base,
             profile,
             tokens: RefCell::new(tokens),
+            channel: None,
             sleep: std::thread::sleep,
         }
     }
@@ -179,8 +186,46 @@ impl<'a, T: Transport> Session<'a, T> {
                 Ok(fresh)
             },
         )?;
+        // A renewal keeps the refresh token; another one is another sign-in.
+        if self.tokens.borrow().refresh_token != fresh.refresh_token {
+            self.check_channel(&fresh)?;
+        }
         *self.tokens.borrow_mut() = fresh;
         Ok(())
+    }
+
+    /// Refuse a sign-in stored since the run started that is not for its
+    /// channel. Asked of YouTube: the config's record is written a moment
+    /// after the sign-in.
+    fn check_channel(&self, fresh: &TokenSet) -> Result<(), CliError> {
+        let Some(want) = &self.channel else {
+            return Ok(());
+        };
+        let req = HttpRequest::get(self.url("channels"))
+            .query(&[("part", "id".to_string()), ("mine", "true".to_string())])
+            .header("Authorization", format!("Bearer {}", fresh.access_token))
+            .header("Accept", "application/json")
+            .user_agent(BIN, env!("CARGO_PKG_VERSION"));
+        let resp = block_on(self.transport.send(req))?;
+        if !resp.is_success() {
+            return Err(youtube_error(&resp));
+        }
+        let got = parse(&resp)?["items"][0]["id"]
+            .as_str()
+            .unwrap_or("none")
+            .to_string();
+        if &got == want {
+            return Ok(());
+        }
+        Err(CliError::Auth(format!(
+            "this profile was signed in again as channel {got} while this command ran for channel \
+             {want}; it stopped there"
+        ))
+        .because(ACCOUNT_MISMATCH)
+        .with_remedy(format!(
+            "`{}` as the channel's owner, then run the command again",
+            self.profile.login()
+        )))
     }
 
     /// `path` under the API base (`channels`, `videos?id=…`).

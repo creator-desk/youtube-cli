@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use pk_cli_auth::oauth::{AuthorizationCodeFlow, OAuthClient, TokenSet};
 use pk_cli_auth::profile::store_signin;
+use pk_cli_auth::vault::KEY_UNUSABLE;
 use pk_cli_config::profile::ProfileName;
 use pk_cli_core::transport::{percent_encode, HttpRequest, Transport};
 use pk_cli_core::{block_on, output, CliError, Reason};
@@ -317,13 +318,7 @@ fn check<T: Transport>(ctx: &Ctx, t: &T) -> Result<Option<String>, CliError> {
     let want = ctx.channel()?;
     let s = ctx.session(t)?;
     let got = youtube::my_channel(&s)?;
-    if got.id != want.id {
-        return Err(CliError::Auth(format!(
-            "the stored sign-in acts as channel {}, not {} as the config records",
-            got.id, want.id
-        ))
-        .with_remedy(format!("`{}`", ctx.profile()?.login())));
-    }
+    ctx.check_channel(&got.id, &want.id)?;
     Ok(s.tokens().expires_at_rfc3339())
 }
 
@@ -376,35 +371,43 @@ pub fn logout_with<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<(),
 pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Value, CliError> {
     let prof = ctx.profile()?;
     let cfg = ctx.config()?;
-    let stored = ctx.vault.contains(&prof.signin)?;
-    let mut revoked = false;
+    let revokes = !a.keep_grant && ctx.vault.contains(&prof.signin)?;
     let mut revoke_error = None;
-    if stored && !a.keep_grant {
-        match vault::load_tokens(ctx.vault.as_ref(), &prof.signin) {
-            Ok(Some(tokens)) => {
-                let token = tokens
-                    .refresh_token
-                    .clone()
-                    .unwrap_or(tokens.access_token.clone());
-                match revoke(t, cfg.revoke_url(), &token) {
-                    Ok(r) => revoked = r,
-                    Err(e) => revoke_error = Some(e),
-                }
-            }
-            Ok(None) => {}
-            // The Keychain did not answer: nothing is done, so the same
-            // command can revoke it later.
-            Err(e) if e.exit_code() == 5 => return Err(e),
-            // With the vault's key lost it can never be revoked from here, and
-            // that must not keep it on the machine.
-            Err(e) => revoke_error = Some(e),
+    if revokes || a.forget {
+        // The key is read first and by itself, so no Keychain dialog waits
+        // under the locks below, and a key that was not given (denied, not
+        // answered, not reached) stops this with nothing changed. A lost one
+        // can never revoke the grant, and must not keep the sign-in here.
+        match ctx.vault.names() {
+            Ok(_) => {}
+            Err(e) if e.reason() == Some(KEY_UNUSABLE) => revoke_error = revokes.then_some(e),
+            Err(e) => return Err(e),
         }
     }
-    let removed = ctx.lock.forget(|| ctx.vault.delete(&prof.signin))?;
-    if a.forget {
-        // The key is read here, if at all, so a Keychain dialog does not wait
-        // while the locks below are held. `client_kept` looks again.
-        client_kept(ctx, &cfg)?;
+    let readable = revokes && revoke_error.is_none();
+    // Each sign-in this really deletes: the lock can be another command's, and
+    // what that one stores is deleted after it.
+    let found = std::cell::RefCell::new(Vec::new());
+    let removed = ctx.lock.forget(|| {
+        let tokens = match readable {
+            true => vault::load_tokens(ctx.vault.as_ref(), &prof.signin).transpose(),
+            false => None,
+        };
+        let removed = ctx.vault.delete(&prof.signin)?;
+        found.borrow_mut().extend(tokens);
+        Ok(removed)
+    })?;
+    let mut revoked = false;
+    for tokens in found.take() {
+        let done = tokens.and_then(|tokens| {
+            let token = (tokens.refresh_token.as_ref()).unwrap_or(&tokens.access_token);
+            revoke(t, cfg.revoke_url(), token)
+        });
+        match done {
+            Ok(r) => revoked |= r,
+            // Also a sign-in that does not read.
+            Err(e) => revoke_error = Some(e),
+        }
     }
     let change = |now: &mut Config| {
         let prof = ctx.unchanged(now)?;

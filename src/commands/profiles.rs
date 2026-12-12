@@ -14,7 +14,7 @@
 
 use pk_cli_auth::profile::Slot;
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_auth::vault::ProfileRemoval;
+use pk_cli_auth::vault::{ProfileRemoval, KEY_UNUSABLE};
 use pk_cli_config::profile::command::{Change, DropEntry, ProfileHost, ProfilesCommand};
 use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
 use pk_cli_config::profile::{DefaultHelp, Profiles, StoredProfile};
@@ -162,12 +162,9 @@ impl ProfileHost for Host<'_> {
                     }
                     removed
                 }
-                // The Keychain did not answer: the same command finishes it
-                // later.
-                Err(e) if e.exit_code() == 5 => return Err(e),
-                // Without the key no file says whose ledger it is, and that
+                // With the key lost no file says whose ledger it is, and that
                 // must not keep the profile. Its sign-in goes by its name.
-                Err(e) => {
+                Err(e) if e.reason() == Some(KEY_UNUSABLE) => {
                     let signin = match Slot::for_profile(gone, "signin") {
                         Slot::Keychain(entry) => entry,
                         Slot::Vault(entry) => entry.own()?.to_string(),
@@ -179,6 +176,9 @@ impl ProfileHost for Host<'_> {
                         unreadable: 0,
                     }
                 }
+                // The key was not given (denied, not answered, not reached):
+                // the same command can do it all later.
+                Err(e) => return Err(e),
             };
             if gone.legacy_credential().is_some() {
                 // The channel recorded for the adopted sign-in.
@@ -192,10 +192,17 @@ impl ProfileHost for Host<'_> {
         let removed = self.lock.forget_then(delete, drop_entry)?;
         self.unreadable(removed);
         if let Some(why) = lost.take() {
+            // `leftovers` lists no ledger from before profiles.
+            let later = match gone.legacy_credential() {
+                Some(_) => format!(
+                    "it is the one from before profiles: once the key reads again, `{BIN} \
+                     profiles adopt <NAME>` and then `{BIN} profiles remove <NAME>` delete it"
+                ),
+                None => format!("`{BIN} profiles leftovers` lists it once the key reads again"),
+            };
             (self.note)(&format!(
                 "note: the profile and its sign-in are removed. Its upload ledger could not be \
-                 told from the vault's other files and was left in {} ({why}). `{BIN} profiles \
-                 leftovers` lists it once the key reads again",
+                 told from the vault's other files and was left in {} ({why}); {later}",
                 self.vault.place()
             ));
         }
@@ -558,9 +565,90 @@ mod tests {
         let there = |n: &str| Vault::contains(&sealed, n).unwrap();
         assert!(!there(&work.signin) && !there(&home.signin) && there(&other.signin));
         assert!(there(&format!("{}aa", home.uploads)));
-        let notes = notes.into_inner();
+        let notes = notes.take();
         assert_eq!(notes.len(), 2);
-        assert!(notes[0].contains("profiles leftovers"), "{}", notes[0]);
+        // `leftovers` does not list the ledger from before profiles.
+        assert!(notes[0].contains("profiles adopt"), "{}", notes[0]);
+        assert!(notes[1].contains("profiles leftovers"), "{}", notes[1]);
+
+        // As the first note says, once the key reads: that deletes it.
+        let h = Host {
+            vault: &sealed,
+            ..h
+        };
+        for cmd in [
+            ProfilesCommand::Adopt {
+                name: "again".into(),
+            },
+            ProfilesCommand::Remove {
+                name: "again".into(),
+                force: true,
+            },
+        ] {
+            run(&cmd, &h, &quiet()).unwrap();
+        }
+        assert!(!there("upload/aa"));
+    }
+
+    /// A key that was not given is not lost: denied, refused or not answered,
+    /// or the Keychain not reached. The removal stops with nothing changed.
+    #[test]
+    fn a_remove_stops_when_the_key_is_not_given() {
+        use pk_cli_auth::vault::{KeyStore, MemoryKeys, Vault as Sealed};
+        use pk_cli_core::Reason;
+        struct Refusing(CliError);
+        impl KeyStore for Refusing {
+            fn get(&self, _: &str) -> Result<Option<Secret>, CliError> {
+                Err(self.0.clone())
+            }
+            fn set(&self, _: &str, _: &Secret) -> Result<(), CliError> {
+                Err(self.0.clone())
+            }
+            fn delete(&self, _: &str) -> Result<bool, CliError> {
+                Err(self.0.clone())
+            }
+        }
+        for refused in [
+            CliError::Keychain("denied".into()),
+            CliError::Auth("not answered".into()).because(Reason::CredentialUnreadable),
+            CliError::Upstream("not reached".into()).because(Reason::KeychainUnreachable),
+        ] {
+            let f = fixture();
+            crate::config::update(&f.store, |c| {
+                c.profiles.adopt_legacy(name("work"), vault::SIGNIN)?;
+                c.profiles.add(name("home"));
+                Ok(())
+            })
+            .unwrap();
+            let dir = f._dir.path().join("vault");
+            let sealed = Sealed::new(MemoryKeys::new(), dir.clone());
+            let mut entries = Vec::new();
+            for p in ["work", "home"].map(|n| prof(&f, n)) {
+                entries.extend([p.signin, format!("{}aa", p.uploads)]);
+            }
+            for n in &entries {
+                Vault::write(&sealed, n, &Secret::new("v")).unwrap();
+            }
+            let code = refused.exit_code();
+            let asked = Sealed::new(Refusing(refused), dir);
+            let h = Host {
+                store: &f.store,
+                vault: &asked,
+                lock: &f.lock,
+                note: &|m| panic!("{m}"),
+            };
+            for n in ["work", "home"] {
+                let cmd = ProfilesCommand::Remove {
+                    name: n.into(),
+                    force: true,
+                };
+                assert_eq!(run(&cmd, &h, &quiet()).unwrap_err().exit_code(), code);
+            }
+            assert_eq!(load(&f).profiles.names().count(), 2);
+            for n in &entries {
+                assert!(Vault::contains(&sealed, n).unwrap(), "{n}");
+            }
+        }
     }
 
     /// A vault that fails once: on the delete of one entry.

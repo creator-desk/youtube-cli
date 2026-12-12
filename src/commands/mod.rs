@@ -323,7 +323,38 @@ impl Ctx {
             tokens,
         );
         s.sleep = self.sleep;
+        s.channel = cfg.channel_of(&prof.name)?.map(|c| c.id);
         Ok(s)
+    }
+
+    /// [`session`](Self::session) for a public write as `channel`, which the
+    /// person was shown: YouTube says whose the sign-in is, since another one
+    /// can have been stored while the question stood.
+    pub fn session_as<'a, T: Transport>(
+        &'a self,
+        t: &'a T,
+        channel: &Channel,
+    ) -> Result<Session<'a, T>, CliError> {
+        let mut s = self.session(t)?;
+        s.channel = Some(channel.id.clone());
+        let got = crate::youtube::my_channel(&s)?;
+        self.check_channel(&got.id, &channel.id)?;
+        Ok(s)
+    }
+
+    /// Refuse a sign-in that acts as channel `got` and not as `want`.
+    pub fn check_channel(&self, got: &str, want: &str) -> Result<(), CliError> {
+        if got == want {
+            return Ok(());
+        }
+        Err(CliError::Auth(format!(
+            "the stored sign-in acts as channel {got}, not {want} as this command started for"
+        ))
+        .because(crate::session::ACCOUNT_MISMATCH)
+        .with_remedy(format!(
+            "`{}` as the channel's owner",
+            self.profile()?.login()
+        )))
     }
 }
 

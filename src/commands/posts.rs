@@ -29,7 +29,10 @@ pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
         PostsCmd::List(a) => list(ctx, a, &transport()?),
         PostsCmd::Get { id } => get(ctx, id, &transport()?),
         PostsCmd::Uploads => uploads(ctx),
-        PostsCmd::Recover { storage_name } => recover(ctx, storage_name),
+        PostsCmd::Recover {
+            storage_name,
+            without_channel,
+        } => recover(ctx, storage_name, *without_channel),
         PostsCmd::Forget {
             sha256,
             dry_run,
@@ -208,28 +211,54 @@ pub fn create_doc<T: Transport>(ctx: &Ctx, a: &CreateArgs, t: &T) -> Result<Valu
     let channel = ctx.channel()?;
     ctx.client_id(&cfg)?;
 
+    let question = prompt(&d, &channel.title);
+    // Nothing reads the Keychain for a question that cannot be asked.
+    confirm::require_confirmable(a.force, ctx.common.interactive(), &question)?;
+
     // What the ledgers refuse or warn of is said before the question.
     let sha = ledger::sha256_file(&d.file)?;
     let details = ledger::sha256_text(&d.resource().to_string());
     let own = ledger_entry(ctx, &sha)?;
     let before = own.clone();
+    let posted = |e: &Entry, id: &str| {
+        CliError::Usage(format!(
+            "{} was already posted as {} on {}",
+            d.file.display(),
+            google::watch_url(id, false),
+            e.finished_at.as_deref().unwrap_or(&e.started_at)
+        ))
+        .because(ledger::ALREADY_POSTED)
+        .with_remedy("give --again to post it a second time")
+    };
+    if let (Some(e), false) = (&own, a.again) {
+        if let Some(id) = &e.video_id {
+            return Err(posted(e, id));
+        }
+    }
     let mut doubts = Vec::new();
-    if own.is_none() && !a.again {
-        doubts = refuse_repeat(ctx, &sha, &channel.id, &d.file)?;
+    if !a.again {
+        // Also when this profile's own try is resumed: the run that began it
+        // said so, and failed before it could report it.
+        let open = own.as_ref().is_some_and(|e| e.session.is_some());
+        doubts = refuse_repeat(ctx, &sha, &channel.id, &d.file, open)?;
     }
     let mut entry = match own {
-        Some(e) if e.video_id.is_some() && !a.again => {
-            let id = e.video_id.clone().unwrap_or_default();
-            return Err(CliError::Usage(format!(
-                "{} was already posted as {} on {}",
-                d.file.display(),
-                google::watch_url(&id, false),
-                e.finished_at.as_deref().unwrap_or(&e.started_at)
-            ))
-            .because(ledger::ALREADY_POSTED)
-            .with_remedy("give --again to post it a second time"));
-        }
         Some(e) if e.session.is_some() && e.video_id.is_none() => {
+            // The session takes bytes for the channel it was opened on,
+            // whoever sends them.
+            if let Some(other) = e.channel.as_ref().filter(|c| **c != channel.id) {
+                return Err(CliError::Usage(format!(
+                    "an upload of {} is open on channel {other}, and this profile is now \
+                     signed in as {}",
+                    d.file.display(),
+                    channel.id
+                ))
+                .because(ledger::UPLOAD_UNFINISHED)
+                .with_remedy(format!(
+                    "`{}` drops it, to post the file to this channel",
+                    ctx.profile()?.command(&format!("posts forget {sha}"))
+                )));
+            }
             if e.details.as_deref() != Some(details.as_str()) {
                 return Err(CliError::Usage(format!(
                     "an upload of {} is open with other details (title \"{}\"); a resumed \
@@ -260,19 +289,25 @@ pub fn create_doc<T: Transport>(ctx: &Ctx, a: &CreateArgs, t: &T) -> Result<Valu
         },
     };
     let resumed = entry.session.is_some();
-    confirm::gate(&ctx.common, a.force, &prompt(&d, &channel.title))?;
+    confirm::confirm(a.force, &question)?;
     // The question can stand for long.
-    if ledger_entry(ctx, &sha)? != before {
+    let now = ledger_entry(ctx, &sha)?;
+    if now != before {
+        if let Some(e) = &now {
+            if let Some(id) = &e.video_id {
+                return Err(posted(e, id));
+            }
+        }
         return Err(CliError::Other(format!(
-            "another command uploaded {} while this one waited; nothing was sent",
+            "the upload record of {} changed while this command waited; nothing was sent",
             d.file.display()
         ))
         .with_remedy(format!(
-            "`{}` shows it",
+            "`{}` shows it as it is now; then run the same command again",
             ctx.profile()?.command("posts uploads")
         )));
     }
-    let s = ctx.session(t)?;
+    let s = ctx.session_as(t, &channel)?;
     let video = send(ctx, &s, &d, &mut entry)?;
     let id = youtube::text(&video["id"])
         .ok_or_else(|| CliError::Upstream("YouTube finished the upload without an id".into()))?;
@@ -569,26 +604,43 @@ pub fn get_doc<T: Transport>(ctx: &Ctx, id: &str, t: &T) -> Result<Value, CliErr
 fn uploads(ctx: &Ctx) -> Result<(), CliError> {
     let doc = uploads_doc(ctx)?;
     output::emit(ctx.json(), "upload-list", doc, |v| {
-        let rows: Vec<Value> = v["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|e| {
-                json!({
-                    "sha256": e["sha256"].as_str().map(|s| &s[..12.min(s.len())]),
-                    "status": e["status"],
-                    "video_id": e["video_id"],
-                    "started": e["started_at"],
-                    "title": crate::comments::one_line(e["title"].as_str().unwrap_or_default(), 40),
-                })
-            })
-            .collect();
+        let (rows, any_lost) = upload_rows(v);
         output::table(&rows);
+        if any_lost {
+            eprintln!(
+                "note: an entry with a name in `kept_under` is in a ledger no profile has. \
+                 `{BIN} --profile <NAME> posts recover <STORAGE_NAME>` takes it over; `posts \
+                 forget` does not remove it"
+            );
+        }
         for w in v["warnings"].as_array().into_iter().flatten() {
             eprintln!("note: {}", w["message"].as_str().unwrap_or_default());
         }
     });
     Ok(())
+}
+
+/// The text table of `posts uploads`, and whether a row is of a ledger no
+/// profile has: each then says which one.
+pub fn upload_rows(v: &Value) -> (Vec<Value>, bool) {
+    let items = || v["items"].as_array().into_iter().flatten();
+    let any_lost = items().any(|e| e["ownerless"] == true);
+    let rows: Vec<Value> = items()
+        .map(|e| {
+            let mut row = json!({
+                "sha256": e["sha256"].as_str().map(|s| &s[..12.min(s.len())]),
+                "status": e["status"],
+                "video_id": e["video_id"],
+                "started": e["started_at"],
+                "title": crate::comments::one_line(e["title"].as_str().unwrap_or_default(), 40),
+            });
+            if any_lost {
+                row["kept_under"] = json!(e["storage_name"].as_str().unwrap_or(""));
+            }
+            row
+        })
+        .collect();
+    (rows, any_lost)
 }
 
 /// The profile's ledger as `upload-list/v1`. Beside it what `posts create`
@@ -603,8 +655,10 @@ pub fn uploads_doc(ctx: &Ctx) -> Result<Value, CliError> {
         entries.into_iter().map(|e| (None, e)).collect();
     let mut problems = Vec::new();
     if let Some(channel) = cfg.channel_of(&prof.name)? {
-        let lost = ownerless(ctx, &cfg, None);
+        let mut lost = ownerless(ctx, &cfg, None);
         problems = lost.problems;
+        // A posted one before one only begun, as `posts create` refuses them.
+        lost.entries.sort_by_key(|(_, e)| e.video_id.is_none());
         for (storage, e) in lost.entries {
             let known = entries.iter().any(|(_, own)| own.sha256 == e.sha256);
             if !known && e.channel.as_deref() == Some(channel.id.as_str()) {
@@ -680,8 +734,15 @@ fn unread(problems: &[String]) -> String {
 /// after the config was lost or made anew: the same post, whoever the ledger
 /// was. One that does not name its channel may be another account's, so it is
 /// only said; so is what could not be read. Also with `--quiet`, as a post
-/// cannot be taken back. Returns the uploads it said so of.
-fn refuse_repeat(ctx: &Ctx, sha: &str, channel: &str, file: &Path) -> Result<Vec<Value>, CliError> {
+/// cannot be taken back. Returns the uploads it said so of. With `open` the
+/// profile has an upload of the file open itself, so nothing is refused.
+fn refuse_repeat(
+    ctx: &Ctx,
+    sha: &str,
+    channel: &str,
+    file: &Path,
+    open: bool,
+) -> Result<Vec<Value>, CliError> {
     let mut lost = ownerless(ctx, &ctx.config()?, Some(sha));
     lost.entries
         .retain(|(_, e)| e.video_id.is_some() || e.session.is_some());
@@ -700,19 +761,21 @@ fn refuse_repeat(ctx: &Ctx, sha: &str, channel: &str, file: &Path) -> Result<Vec
             file.display()
         )
     };
-    let how = |storage: &str| -> Result<String, CliError> {
+    let how = |storage: &str, flag: &str| -> Result<String, CliError> {
         Ok(format!(
             "`{}` takes that ledger over (README, \"A lost config\")",
-            ctx.profile()?.command(&format!("posts recover {storage}"))
+            ctx.profile()?
+                .command(&format!("posts recover {storage}{flag}"))
         ))
     };
     let same = |e: &Entry| e.channel.as_deref() == Some(channel);
     // One that was posted before one only begun.
     lost.entries.sort_by_key(|(_, e)| e.video_id.is_none());
-    if let Some((storage, e)) = lost.entries.iter().find(|(_, e)| same(e)) {
+    let certain = lost.entries.iter().find(|(_, e)| same(e) && !open);
+    if let Some((storage, e)) = certain {
         let refused = CliError::Usage(what(storage, e)).with_remedy(format!(
             "{}; give --again to post the file anyway",
-            how(storage)?
+            how(storage, "")?
         ));
         return Err(refused.because(match &e.video_id {
             Some(_) => ledger::ALREADY_POSTED,
@@ -729,7 +792,7 @@ fn refuse_repeat(ctx: &Ctx, sha: &str, channel: &str, file: &Path) -> Result<Vec
         eprintln!(
             "warning: {}. It does not say to which channel. If it was this one, {}",
             what(storage, e),
-            how(storage)?
+            how(storage, " --without-channel")?
         );
     }
     if !lost.problems.is_empty() {
@@ -738,33 +801,51 @@ fn refuse_repeat(ctx: &Ctx, sha: &str, channel: &str, file: &Path) -> Result<Vec
     Ok(doubts)
 }
 
-fn recover(ctx: &Ctx, from: &str) -> Result<(), CliError> {
-    let doc = recover_doc(ctx, from)?;
+fn recover(ctx: &Ctx, from: &str, without_channel: bool) -> Result<(), CliError> {
+    let doc = recover_doc(ctx, from, without_channel)?;
     output::emit(ctx.json(), "upload-ledger-recovered", doc, |v| {
+        let from = v["storage_name"].as_str().unwrap_or("-");
         println!(
-            "Took {} entries from `{}` into the upload ledger of `{}`. The ones there stay as \
-             they were.",
+            "Took {} entries from `{from}` into the upload ledger of `{}`. The ones there stay \
+             as they were.",
             v["added"],
-            v["storage_name"].as_str().unwrap_or("-"),
             v["profile"].as_str().unwrap_or("-")
-        )
+        );
+        if v["other_channel"] != 0 {
+            println!(
+                "{} are another channel's and were left.",
+                v["other_channel"]
+            );
+        }
+        if v["no_channel"] != 0 {
+            println!(
+                "{} do not name their channel and were left; --without-channel takes them, if \
+                 that ledger was this channel's.",
+                v["no_channel"]
+            );
+        }
     });
     Ok(())
 }
 
 /// Add the entries of the ledger kept under `from`, which no profile has, to
-/// this profile's. Its own entry for a file stays, unless only the other says
-/// the file was posted. Running it again adds nothing.
-pub fn recover_doc(ctx: &Ctx, from: &str) -> Result<Value, CliError> {
+/// this profile's, when they are of its channel: another one's would refuse
+/// files this channel never had, and an open upload among them would go to
+/// that channel. With `without_channel` also those that name none, without
+/// their open uploads. The profile's own entry for a file stays, unless only
+/// the other says the file was posted. Running it again adds nothing.
+pub fn recover_doc(ctx: &Ctx, from: &str, without_channel: bool) -> Result<Value, CliError> {
     let theirs = match from {
         "upload" => vault::UPLOAD_PREFIX.to_string(),
         s => StorageName::parse(s)?.entry(vault::UPLOAD_PREFIX),
     };
+    ctx.channel()?;
     // Reads the key first, so no Keychain dialog waits under the locks.
     ctx.vault.names()?;
     ctx.lock.hold(|| {
         ctx.update_config(|cfg| {
             let prof = ctx.unchanged(cfg)?;
+            let channel = cfg.channel_of(&prof.name)?.map(|c| c.id);
             let has = |n: &ProfileName| {
                 super::ProfileUse::of(&cfg.profiles, n.clone()).is_ok_and(|p| p.uploads == theirs)
             };
@@ -781,15 +862,36 @@ pub fn recover_doc(ctx: &Ctx, from: &str) -> Result<Value, CliError> {
                         .with_remedy(format!("`{BIN} profiles leftovers` lists what is kept")),
                 );
             }
-            let mut added = 0;
-            for e in &entries {
+            let (mut added, mut other, mut unnamed, mut damaged) = (0, 0, 0, 0);
+            for mut e in entries {
+                match &e.channel {
+                    Some(c) if Some(c) == channel.as_ref() => {}
+                    Some(_) => {
+                        other += 1;
+                        continue;
+                    }
+                    None if without_channel => e.session = None,
+                    None => {
+                        unnamed += 1;
+                        continue;
+                    }
+                }
                 let take = match ledger::load(vault, &prof.uploads, &e.sha256) {
                     Ok(None) => true,
                     Ok(Some(own)) => own.video_id.is_none() && e.video_id.is_some(),
-                    Err(_) => false,
+                    Err(why) => {
+                        damaged += 1;
+                        eprintln!(
+                            "warning: {}, so `{from}`'s was left out. `{}` removes it; then run \
+                             this again, before `{from}` is removed",
+                            why.message(),
+                            prof.command(&format!("posts forget {}", e.sha256))
+                        );
+                        false
+                    }
                 };
                 if take {
-                    ledger::save(vault, &prof.uploads, e)?;
+                    ledger::save(vault, &prof.uploads, &e)?;
                     added += 1;
                 }
             }
@@ -800,7 +902,10 @@ pub fn recover_doc(ctx: &Ctx, from: &str) -> Result<Value, CliError> {
                 "profile": prof.name.as_str(),
                 "storage_name": from,
                 "added": added,
+                "other_channel": other,
+                "no_channel": unnamed,
                 "unreadable": bad.len(),
+                "own_unreadable": damaged,
             }))
         })
     })

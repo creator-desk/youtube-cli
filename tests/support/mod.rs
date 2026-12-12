@@ -8,16 +8,16 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use pk_cli_auth::oauth::{TokenResponse, TokenSet};
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_auth::vault::ProfileRemoval;
+use pk_cli_auth::vault::{KeyStore, MemoryKeys, ProfileRemoval, Vault as Sealed};
 use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
 use pk_cli_config::profile::{ProfileName, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::transport::{HttpRequest, HttpResponse, Transport};
-use pk_cli_core::{CliError, CommonArgs};
+use pk_cli_core::{CliError, CommonArgs, Reason};
 use pk_cli_secrets::Secret;
 use serde_json::{json, Value};
 
@@ -599,6 +599,100 @@ impl Vault for SignedInAgain {
     fn remove_leftover(&self, left: &Leftover) -> Result<ProfileRemoval, CliError> {
         self.inner.remove_leftover(left)
     }
+}
+
+/// What a [`Changing`] vault does once.
+pub type Change = Box<dyn FnOnce(&MemoryVault) + Send>;
+
+/// A vault another command changes right after this one's first read of
+/// `entry`.
+pub struct Changing {
+    pub inner: Arc<MemoryVault>,
+    pub entry: String,
+    pub change: Mutex<Option<Change>>,
+}
+
+impl Vault for Changing {
+    fn read(&self, name: &str) -> Result<Option<Secret>, CliError> {
+        let found = self.inner.read(name);
+        if name == self.entry {
+            if let Some(change) = self.change.lock().unwrap().take() {
+                change(&self.inner);
+            }
+        }
+        found
+    }
+    fn write(&self, name: &str, value: &Secret) -> Result<(), CliError> {
+        self.inner.write(name, value)
+    }
+    fn delete(&self, name: &str) -> Result<bool, CliError> {
+        self.inner.delete(name)
+    }
+    fn names(&self) -> Result<Vec<String>, CliError> {
+        self.inner.names()
+    }
+    fn contains(&self, name: &str) -> Result<bool, CliError> {
+        self.inner.contains(name)
+    }
+    fn count(&self) -> Result<usize, CliError> {
+        self.inner.count()
+    }
+    fn clear_if_empty(&self) -> Result<bool, CliError> {
+        self.inner.clear_if_empty()
+    }
+    fn place(&self) -> String {
+        self.inner.place()
+    }
+    fn remove_owned(&self, gone: &StoredProfile) -> Result<ProfileRemoval, CliError> {
+        self.inner.remove_owned(gone)
+    }
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        self.inner.leftovers(args, found)
+    }
+    fn remove_leftover(&self, left: &Leftover) -> Result<ProfileRemoval, CliError> {
+        self.inner.remove_leftover(left)
+    }
+}
+
+/// A Keychain that answers everything with its error.
+pub struct Refusing(pub CliError);
+
+impl KeyStore for Refusing {
+    fn get(&self, _: &str) -> Result<Option<Secret>, CliError> {
+        Err(self.0.clone())
+    }
+    fn set(&self, _: &str, _: &Secret) -> Result<(), CliError> {
+        Err(self.0.clone())
+    }
+    fn delete(&self, _: &str) -> Result<bool, CliError> {
+        Err(self.0.clone())
+    }
+}
+
+/// How a Keychain does not give a key that is not lost: the dialog denied
+/// (exit 1), refused or not answered (exit 3, with the reason a damaged entry
+/// has), and the Keychain not reached (exit 5).
+pub fn refusals() -> [CliError; 3] {
+    [
+        CliError::Keychain("denied".into()),
+        CliError::Auth("not answered".into()).because(Reason::CredentialUnreadable),
+        CliError::Upstream("not reached".into()).because(Reason::KeychainUnreachable),
+    ]
+}
+
+/// The entries of `from` in a vault on disk whose Keychain gives its key, and
+/// the same files behind `keys`.
+pub fn sealed(
+    dir: &Path,
+    from: &MemoryVault,
+    keys: impl KeyStore + 'static,
+) -> (Sealed, Arc<Sealed>) {
+    let dir = dir.join("vault");
+    let given = Sealed::new(MemoryKeys::new(), dir.clone());
+    for n in from.names().unwrap() {
+        given.put(&n, &from.read(&n).unwrap().unwrap()).unwrap();
+    }
+    (given, Arc::new(Sealed::new(keys, dir)))
 }
 
 /// The test's config file, as another command opens it.
