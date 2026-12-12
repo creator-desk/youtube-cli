@@ -119,6 +119,20 @@ set` and `posts forget` take `--dry-run`. Exit codes: 0 ok, 1 other, 2 usage, 3 
 5 upstream (YouTube, the network, the quota) or the config lock still held
 after 10 seconds (the config was not changed; run it again), 6 confirmation required.
 
+When the Keychain does not give the vault's key, the whole command fails and no
+sign-in is lost, so none is needed:
+
+| `error.reason` | Exit | When | What to do |
+|---|---|---|---|
+| `key_not_read` | 1 (3 from `auth key`, and from `profiles leftovers` with `--no-dialog` or `--wait`) | the dialog was denied, or macOS could not show one: a locked Keychain, or a session without the screen, such as SSH | run the command at the screen with the Keychain unlocked, and choose Always Allow |
+| `keychain_unreachable` | 5 | the process is left over from a login session that ended, or its `HOME` is not the user's | run the command from a terminal opened in the current login session. Trying again from the same process does not help |
+
+While the dialog is open, a command waits for an answer, also in a scheduled run
+that nobody sees: youtube sets no limit. To find out before such a run, use
+`youtube --profile <NAME> auth key --no-dialog`, which raises no dialog, or
+`--wait <SECONDS>`, which limits the wait. `profiles leftovers` takes the same two
+flags.
+
 ## Owner steps
 
 The Google Cloud project, the OAuth client and the sign-in are the owner's
