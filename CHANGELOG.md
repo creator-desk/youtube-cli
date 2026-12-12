@@ -38,7 +38,7 @@ shared by every profile.
   sign-in and upload ledger in the vault, and its channel in its config
   settings; `rename` leaves them where they are, `remove` (asks; `--force`)
   deletes them from this machine without revoking the grant at Google. The
-  names `client` and `upload` are refused.
+  names `client`, `upload` and `drive` are refused.
 - What a profile has in the vault is kept under its storage name, which it
   gets when it is added or adopted and keeps through `profiles rename`. So a
   rename moves nothing, cannot be cut off halfway and can run while a command
@@ -46,7 +46,23 @@ shared by every profile.
   sign-in or ledger.
 - `profiles leftovers` (`profile-leftovers/v1`) lists what is kept under a
   storage name no profile has; `--remove <STORAGE_NAME>` removes it
-  (`profile-leftover-removed/v1`).
+  (`profile-leftover-removed/v1`; asks; `--force`). That cannot be undone, and
+  another `--config` may have a profile stored there.
+- A lost config no longer lets a video go out twice. An upload record names
+  its channel, and `posts create` refuses (exit 2) a file that a ledger no
+  profile has says went to the same channel; `--again` posts it. A record
+  without a channel, or one that does not read, is a warning on stderr.
+  `posts uploads` lists such a post, only for this profile's channel, with
+  `ownerless` true, its `storage_name` and its `channel_id`, and `posts recover
+  <STORAGE_NAME>` (`upload-ledger-recovered/v1`) adds that ledger to the
+  profile's. `profiles add` says so when the vault holds entries and the
+  config no profile. See "A lost config" in the README.
+- The refusal of a file already posted carries the reason `already_posted`.
+- `profiles remove` and `auth logout` work with the vault's key lost.
+  `profiles remove` then leaves the upload ledger and says so; `auth logout`
+  says that the grant is still there at Google (`revoke_error`).
+- Messages, remedies and documents name the profile as it is called when they
+  are printed, also after a rename while the command ran.
 - Builds between 0.1.x and 0.2.0 that already had profiles kept them under
   their names. Their config and vault work as they are, with no new sign-in.
   Once a profile is added, adopted or renamed by this version, those builds
@@ -127,6 +143,10 @@ test -e ~/.config/youtube/config.json.profiles &&
     cp ~/.config/youtube/config.json ~/.config/youtube/config.json.pre-profiles; } &&
   mv ~/.config/youtube/config.json.profiles ~/.config/youtube/config.json
 ```
+
+Without `config.json.profiles`, a profile added again has none of the earlier
+sign-ins or ledgers, and could post a video a second time: before posting,
+follow "A lost config" in the README, which gives it the ledger back.
 
 Then, before any other command with the adopted profile, run:
 

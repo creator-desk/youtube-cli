@@ -174,6 +174,14 @@ pub enum PostsCmd {
     /// The local upload ledger: files sent from this machine, finished or
     /// still open (upload-list/v1). Makes no request.
     Uploads,
+    /// Add the entries of an upload ledger no profile has, as a lost config
+    /// leaves behind, to this profile's (upload-ledger-recovered/v1). The
+    /// other ledger stays. Makes no request.
+    Recover {
+        /// The storage name `profiles leftovers` lists, or `upload` for the
+        /// ledger from before profiles.
+        storage_name: String,
+    },
     /// Remove a file's entry from the upload ledger, so the next `posts
     /// create` of it starts over. Touches nothing on YouTube.
     Forget {

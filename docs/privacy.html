@@ -60,6 +60,7 @@ comment on anyone else's content.</p>
     version. It holds no token and no secret.</li>
   <li><strong>An upload record</strong>, in the same encrypted store: for
     each file you upload, its SHA-256 fingerprint, size and title, the
+    channel's id, the
     upload's address while it is in progress, the video's id, and when it
     started and finished. It lets an interrupted upload resume and stops the
     same file being posted twice.</li>
@@ -96,6 +97,13 @@ requirements.</p>
     revoking the sign-in at Google. For the profile that adopted the sign-in
     of an older version it also deletes the copy of the earlier settings.
     A plain <code>auth logout</code> leaves that copy.</li>
+  <li><code>youtube profiles leftovers</code> lists what is still stored for
+    no current profile, and
+    <code>youtube profiles leftovers --remove &lt;STORAGE_NAME&gt;</code>
+    deletes it from your computer, without revoking any sign-in at Google. It
+    asks first unless you give <code>--force</code>, and it cannot be undone.
+    A profile in another settings file (<code>--config</code>) may be using
+    it.</li>
   <li>You can also revoke youtube-cli's access at any time in your Google
     Account's security settings:
     <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.

@@ -49,6 +49,9 @@ pub struct ProfileUse {
     pub signin: String,
     /// The prefix of its upload ledger's vault entries.
     pub uploads: String,
+    /// The config a running command finds the profile's name of now in
+    /// ([`ProfileUse::called`]); `None` for one just looked up.
+    pub config: Option<std::path::PathBuf>,
 }
 
 impl ProfileUse {
@@ -71,14 +74,35 @@ impl ProfileUse {
             stored,
             signin,
             uploads,
+            config: None,
         })
     }
 
+    /// What the profile is called as this is printed: a rename may have landed
+    /// since the command started, and another account may have its earlier
+    /// name. `None` once it was removed.
+    pub fn called(&self) -> Option<ProfileName> {
+        let Some(path) = &self.config else {
+            return Some(self.name.clone());
+        };
+        match ConfigStore::new(BIN)
+            .with_override(Some(path.clone()))
+            .load::<Config>()
+        {
+            Ok(now) => now.profiles.holder(&self.stored).ok(),
+            Err(_) => Some(self.name.clone()),
+        }
+    }
+
     /// `command` as this profile runs it (`youtube --profile work posts
-    /// list`). Every command the CLI prints for the person to run goes
-    /// through this, since one without `--profile` exits 2.
+    /// list`), by the name it has now. Every command the CLI prints for the
+    /// person to run goes through this, since one without `--profile` exits
+    /// 2. Call it where the message is made, not before a long step.
     pub fn command(&self, command: &str) -> String {
-        format!("{BIN} --profile {} {command}", self.name)
+        match self.called() {
+            Some(name) => format!("{BIN} --profile {name} {command}"),
+            None => format!("{BIN} --profile <NAME> {command}"),
+        }
     }
 
     /// The sign-in command for this profile, for remedies.
@@ -159,7 +183,11 @@ impl Ctx {
     pub fn require(&mut self, arg: &ProfileArg) -> Result<&ProfileUse, CliError> {
         let cfg = self.config()?;
         let name = arg.require(&cfg.profiles, BIN)?;
-        Ok(self.profile.insert(ProfileUse::of(&cfg.profiles, name)?))
+        let prof = ProfileUse {
+            config: Some(self.store.path()?),
+            ..ProfileUse::of(&cfg.profiles, name)?
+        };
+        Ok(self.profile.insert(prof))
     }
 
     /// The profile this command acts on.
@@ -214,7 +242,10 @@ impl Ctx {
                 "`{BIN} profiles list` names the profiles; run the command again with one"
             ))
         })?;
-        ProfileUse::of(&cfg.profiles, name)
+        Ok(ProfileUse {
+            config: prof.config.clone(),
+            ..ProfileUse::of(&cfg.profiles, name)?
+        })
     }
 
     pub fn note(&self, msg: impl AsRef<str>) {

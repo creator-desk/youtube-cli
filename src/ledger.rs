@@ -20,7 +20,7 @@ use pk_cli_secrets::Secret;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::vault::Vault;
+use crate::vault::{Vault, UPLOAD_PREFIX};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -28,6 +28,9 @@ pub struct Entry {
     pub sha256: String,
     pub size: u64,
     pub title: String,
+    /// The channel it was sent to. Versions before profiles did not record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// The SHA-256 of the metadata the session was opened with: a rerun
     /// with other details cannot resume it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,6 +76,10 @@ pub fn sha256_file(path: &Path) -> Result<String, CliError> {
 /// names the command that removes it, as its profile runs it.
 pub const UNREADABLE: Reason = Reason::Provider("ledger_entry_unreadable");
 
+/// The reason of a refusal because the file was already posted to the
+/// channel, by any ledger in the vault.
+pub const ALREADY_POSTED: Reason = Reason::Provider("already_posted");
+
 fn name(prefix: &str, sha256: &str) -> String {
     format!("{prefix}{sha256}")
 }
@@ -116,6 +123,57 @@ pub fn all(vault: &dyn Vault, prefix: &str) -> Result<(Vec<Entry>, Vec<String>),
     Ok((out, bad))
 }
 
+/// The entries of ledgers no profile has, and what could not be looked at.
+#[derive(Debug, Default)]
+pub struct Ownerless {
+    /// What each ledger is kept under ([`kept_under`]), and an entry of it.
+    pub entries: Vec<(String, Entry)>,
+    pub problems: Vec<String>,
+}
+
+/// What the ledger of `prefix` is kept under: a storage name, as `profiles
+/// leftovers` lists it, or `upload` for the ledger from before profiles.
+pub fn kept_under(prefix: &str) -> &str {
+    prefix.strip_suffix("/upload/").unwrap_or("upload")
+}
+
+/// The entries, of the file `sha256` or of every file, in ledgers none of the
+/// profiles' prefixes in `used` is of: those of a config that was lost or made
+/// anew, and the one from before profiles while no profile has adopted it. It
+/// never fails: what does not read is in [`Ownerless::problems`].
+pub fn ownerless(vault: &dyn Vault, used: &[String], sha256: Option<&str>) -> Ownerless {
+    let mut found = Ownerless::default();
+    let names = match vault.names() {
+        Ok(names) => names,
+        Err(e) => {
+            found.problems.push(e.message().to_string());
+            return found;
+        }
+    };
+    for n in names {
+        let Some((prefix, sha)) = n.rfind(UPLOAD_PREFIX).map(|i| {
+            let end = i + UPLOAD_PREFIX.len();
+            (&n[..end], &n[end..])
+        }) else {
+            continue;
+        };
+        let ledger = prefix == UPLOAD_PREFIX || prefix.ends_with("/upload/");
+        if !ledger || used.iter().any(|u| u == prefix) || sha256.is_some_and(|s| s != sha) {
+            continue;
+        }
+        match load(vault, prefix, sha) {
+            Ok(Some(e)) => found.entries.push((kept_under(prefix).to_string(), e)),
+            Ok(None) => {}
+            Err(e) => found.problems.push(format!(
+                "{}, kept under `{}`",
+                e.message(),
+                kept_under(prefix)
+            )),
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +186,7 @@ mod tests {
             sha256: sha.into(),
             size: 3,
             title: "t".into(),
+            channel: None,
             details: None,
             session: None,
             video_id: None,
@@ -151,6 +210,42 @@ mod tests {
         assert!(remove(&v, p, "aa").unwrap());
         assert!(load(&v, p, "aa").unwrap().is_none());
         assert!(load(&v, "upload/", "ee").unwrap().is_some());
+    }
+
+    /// Only ledgers no profile has, whatever else the vault holds, and one bad
+    /// entry does not hide the others.
+    #[test]
+    fn the_ledgers_no_profile_has_are_looked_at() {
+        let v = MemoryVault::default();
+        let e = |sha: &str| Entry {
+            sha256: sha.into(),
+            size: 3,
+            title: "t".into(),
+            channel: None,
+            details: None,
+            session: None,
+            video_id: Some("v".into()),
+            started_at: "2026-01-01T00:00:00Z".into(),
+            finished_at: None,
+        };
+        for prefix in ["work/upload/", "gone/upload/", "upload/"] {
+            save(&v, prefix, &e("aa")).unwrap();
+        }
+        for n in ["gone/signin", "client/secret"] {
+            v.write(n, &Secret::new("x")).unwrap();
+        }
+        v.write("other/upload/aa", &Secret::new("{nope")).unwrap();
+        let used = ["work/upload/".to_string()];
+        let kept =
+            |o: &Ownerless| -> Vec<String> { o.entries.iter().map(|(s, _)| s.clone()).collect() };
+        for sha in [None, Some("aa")] {
+            let found = ownerless(&v, &used, sha);
+            assert_eq!(kept(&found), ["gone", "upload"]);
+            assert_eq!(found.problems.len(), 1);
+            assert!(found.problems[0].contains("`other`"));
+        }
+        let found = ownerless(&v, &used, Some("bb"));
+        assert!(found.entries.is_empty() && found.problems.is_empty());
     }
 
     #[test]

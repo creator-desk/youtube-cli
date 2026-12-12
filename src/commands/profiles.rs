@@ -12,6 +12,7 @@
 //! `channel` until its next `auth login`. Nothing is moved, so no Keychain
 //! dialog appears.
 
+use pk_cli_auth::profile::Slot;
 use pk_cli_auth::refresh_lock::RefreshLock;
 use pk_cli_auth::vault::ProfileRemoval;
 use pk_cli_config::profile::command::{Change, DropEntry, ProfileHost, ProfilesCommand};
@@ -81,7 +82,17 @@ impl Host<'_> {
         }
         let what = match self.earlier()? {
             Earlier::SignIn => "a sign-in and its upload ledger",
-            Earlier::Ledger => "an upload ledger",
+            // Entries while there is no profile at all: their files do not say
+            // whether they are from before profiles or of a lost config.
+            Earlier::Ledger => {
+                return Ok(Some(format!(
+                    "note: the vault holds entries no profile of this config has. After a config \
+                     was lost, `{BIN} profiles leftovers` lists them, and `{BIN} --profile <NAME> \
+                     posts recover <STORAGE_NAME>` takes over the upload ledger that refuses a \
+                     video posted before (README, \"A lost config\"). An upload ledger from before \
+                     profiles is kept by `{BIN} profiles adopt <NAME>`, with a name not yet used"
+                )))
+            }
             // `Unknown`: an entry's file does not say whose it is, so a
             // ledger beside a profile's may be that profile's own, and a
             // note must not read the Keychain to find out.
@@ -135,16 +146,42 @@ impl ProfileHost for Host<'_> {
     /// youtube keeps no browser profile: its sign-in opens the person's own
     /// browser.
     fn remove_data(&self, gone: &StoredProfile, drop_entry: DropEntry<'_>) -> Result<(), CliError> {
+        let lost = std::cell::RefCell::new(None);
         let delete = || {
-            let removed = self.vault.remove_owned(gone)?;
-            if gone.legacy_credential().is_some() {
-                // The ledger of the adopted sign-in and the channel recorded
-                // for it, both from before profiles.
-                for n in self.vault.names()? {
-                    if n.starts_with(vault::UPLOAD_PREFIX) {
-                        self.vault.delete(&n)?;
+            let removed = match self.vault.names() {
+                Ok(names) => {
+                    let removed = self.vault.remove_owned(gone)?;
+                    if gone.legacy_credential().is_some() {
+                        // The ledger of the adopted sign-in, from before
+                        // profiles.
+                        for n in names {
+                            if n.starts_with(vault::UPLOAD_PREFIX) {
+                                self.vault.delete(&n)?;
+                            }
+                        }
+                    }
+                    removed
+                }
+                // The Keychain did not answer: the same command finishes it
+                // later.
+                Err(e) if e.exit_code() == 5 => return Err(e),
+                // Without the key no file says whose ledger it is, and that
+                // must not keep the profile. Its sign-in goes by its name.
+                Err(e) => {
+                    let signin = match Slot::for_profile(gone, "signin") {
+                        Slot::Keychain(entry) => entry,
+                        Slot::Vault(entry) => entry.own()?.to_string(),
+                    };
+                    let had = self.vault.delete(&signin)?;
+                    lost.replace(Some(e.message().to_string()));
+                    ProfileRemoval {
+                        removed: usize::from(had),
+                        unreadable: 0,
                     }
                 }
+            };
+            if gone.legacy_credential().is_some() {
+                // The channel recorded for the adopted sign-in.
                 crate::config::update_dropping_copy(self.store, |cfg| {
                     cfg.channel = None;
                     Ok((true, ()))
@@ -152,7 +189,16 @@ impl ProfileHost for Host<'_> {
             }
             Ok(removed)
         };
-        self.unreadable(self.lock.forget_then(delete, drop_entry)?);
+        let removed = self.lock.forget_then(delete, drop_entry)?;
+        self.unreadable(removed);
+        if let Some(why) = lost.take() {
+            (self.note)(&format!(
+                "note: the profile and its sign-in are removed. Its upload ledger could not be \
+                 told from the vault's other files and was left in {} ({why}). `{BIN} profiles \
+                 leftovers` lists it once the key reads again",
+                self.vault.place()
+            ));
+        }
         Ok(())
     }
 
@@ -449,6 +495,74 @@ mod tests {
         );
     }
 
+    /// The profile leaves the config before the lock is released, so a sign-in
+    /// waiting for it finds the profile gone.
+    #[test]
+    fn a_remove_drops_the_profile_while_it_holds_the_lock() {
+        let f = fixture();
+        crate::config::update(&f.store, |c| Ok(c.profiles.add(name("home")))).unwrap();
+        let gone = prof(&f, "home");
+        put(&f.vault, &gone.signin);
+        let held = std::cell::Cell::new(false);
+        host(&f)
+            .remove_data(&gone.stored, &|| {
+                assert!(!has(&f.vault, &gone.signin));
+                held.set(f.lock.try_hold(|| Ok(()))?.is_none());
+                Ok(())
+            })
+            .unwrap();
+        assert!(held.get());
+    }
+
+    /// With the vault's key lost no file says whose ledger it is. A removal
+    /// still takes the profile and its sign-in, and says what it left.
+    #[test]
+    fn a_remove_needs_no_vault_key() {
+        use pk_cli_auth::vault::{MemoryKeys, Vault as Sealed};
+        let f = fixture();
+        crate::config::update(&f.store, |c| {
+            c.profiles.adopt_legacy(name("work"), vault::SIGNIN)?;
+            c.profiles.add(name("home"));
+            c.profiles.add(name("other"));
+            Ok(())
+        })
+        .unwrap();
+        let dir = f._dir.path().join("vault");
+        let sealed = Sealed::new(MemoryKeys::new(), dir.clone());
+        let [work, home, other] = ["work", "home", "other"].map(|n| prof(&f, n));
+        for p in [&work, &home, &other] {
+            for n in [p.signin.clone(), format!("{}aa", p.uploads)] {
+                Vault::write(&sealed, &n, &Secret::new("v")).unwrap();
+            }
+        }
+        // The same files, and a Keychain that holds no key for them.
+        let lost = Sealed::new(MemoryKeys::new(), dir);
+        Vault::names(&lost).unwrap_err();
+        let notes = std::cell::RefCell::new(Vec::new());
+        let note = |m: &str| notes.borrow_mut().push(m.to_string());
+        let h = Host {
+            store: &f.store,
+            vault: &lost,
+            lock: &f.lock,
+            note: &note,
+        };
+        for n in ["work", "home"] {
+            let cmd = ProfilesCommand::Remove {
+                name: n.into(),
+                force: true,
+            };
+            run(&cmd, &h, &quiet()).unwrap();
+        }
+        let left = load(&f).profiles;
+        assert_eq!(left.names().collect::<Vec<_>>(), [&name("other")]);
+        let there = |n: &str| Vault::contains(&sealed, n).unwrap();
+        assert!(!there(&work.signin) && !there(&home.signin) && there(&other.signin));
+        assert!(there(&format!("{}aa", home.uploads)));
+        let notes = notes.into_inner();
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].contains("profiles leftovers"), "{}", notes[0]);
+    }
+
     /// A vault that fails once: on the delete of one entry.
     struct Flaky {
         inner: MemoryVault,
@@ -593,8 +707,12 @@ mod tests {
         ] {
             let notes = notes_on_add(entries, false);
             assert_eq!(notes.len(), 1, "{what}");
-            assert!(notes[0].contains(what) && notes[0].contains("youtube profiles adopt"));
+            let note = notes[0].to_lowercase();
+            assert!(note.contains(what) && note.contains("youtube profiles adopt"));
         }
+        // With no profile at all the entries may be a lost config's.
+        let notes = notes_on_add(&[client, "gone/signin", "gone/upload/aa"], false);
+        assert!(notes[0].contains("posts recover") && notes[0].contains("A lost config"));
         assert!(notes_on_add(&[client], false).is_empty());
         assert!(notes_on_add(&[client, vault::SIGNIN, "upload/aa"], true).is_empty());
     }

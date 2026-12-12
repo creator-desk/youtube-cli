@@ -40,8 +40,9 @@ name, which it gets when it is added and keeps through renames. A profile
 removed and added again under the same name is a new one, with neither. A
 profile made before storage names is kept under the name it had then, and
 goes on working as it is. `youtube profiles leftovers` lists what is kept
-under a storage name no profile has, and `--remove <STORAGE_NAME>` removes
-it.
+under a storage name no profile has. `--remove <STORAGE_NAME>` deletes it,
+which cannot be undone: it asks first unless `--force`, and another `--config`
+may have a profile stored there, which this one cannot see.
 
 An install from before
 profiles had one sign-in; `youtube profiles adopt <NAME>` names it, leaving
@@ -50,6 +51,25 @@ profiles: its upload ledger is what stops a video posted before from being
 posted again, and a new profile does not use it. `profiles add` says so while an
 earlier sign-in is unadopted. If only an upload ledger is left, it says so
 only before the first profile is added, so adopt first.
+
+### A lost config
+
+The config says which storage name is whose. With a config that was lost,
+made anew or put back from before the profile was added, a profile added
+again has no sign-in and an empty upload ledger. `posts create` still refuses
+(exit 2) a file that a ledger no profile has says went to the same channel,
+unless `--again`. A ledger entry written before 0.2.0 does not name its
+channel, so there it only warns. To give the profile its ledger back:
+
+1. `youtube profiles add work`, if `work` is not there, and sign in again.
+2. `youtube profiles leftovers` lists the earlier storage name, say
+   `work.0a1b2c3d4e5f6a7b`.
+3. `youtube --profile work posts recover work.0a1b2c3d4e5f6a7b` adds that
+   ledger's entries to the profile's own. What was posted since the loss
+   stays in it. Running it twice changes nothing.
+4. `youtube profiles leftovers --remove work.0a1b2c3d4e5f6a7b` then deletes the
+   earlier ledger and sign-in. Do this last: before step 3 it deletes the
+   only record of those posts.
 
 ## Commands
 
@@ -68,6 +88,7 @@ only before the first profile is added, so adopt first.
 | `posts list [--limit N] [--since D] [--until D]` | The channel's videos, newest first, with counts | `post-list/v1` |
 | `posts get <ID>` | One video with its counts | `post/v1` |
 | `posts uploads` | The local upload ledger | `upload-list/v1` |
+| `posts recover <STORAGE_NAME>` | Take over an upload ledger no profile has | `upload-ledger-recovered/v1` |
 | `posts forget <SHA256>` | Remove a file's ledger entry | `upload-forget/v1` |
 | `comments list <POST_ID> [--held]` | A video's comments, each thread with every reply | `comment-list/v1` |
 | `comments unanswered` | Comments by others with no reply of ours after them | `comment-unanswered/v1` |
@@ -166,7 +187,7 @@ youtube --profile work posts create short.mp4 --caption "Hearth" --privacy publi
   a week, while YouTube keeps the session).
 - **Nothing posts twice by accident.** A local ledger, keyed by the file's
   SHA-256, records each upload. Posting the same file again is refused
-  unless `--again`. `posts uploads` lists the ledger; `posts forget <SHA256>`
+  (exit 2, reason `already_posted`) unless `--again`. `posts uploads` lists the ledger; `posts forget <SHA256>`
   removes an entry and touches nothing on YouTube.
 - The result is read back from YouTube before it is reported. It gives the
   video's id, its address (`/shorts/<id>` for a Short) and its status:
@@ -269,14 +290,15 @@ with reason `quota_exceeded`, and is not retried. A rate limit is retried.
   passed on the command line.
 - The CLI stores no data it reads from YouTube. Every list is read live.
   The upload ledger, in the vault and one per profile, holds each uploaded file's SHA-256 and
-  size, the title it was given, when it was sent, the video id, and while an
+  size, the title it was given, the channel's id, when it was sent, the video id, and while an
   upload is open, its session's address.
 - `youtube --profile <NAME> auth logout` revokes that profile's grant at
   Google and removes its sign-in. `--forget` also removes the OAuth client,
   which every profile shares, once no other sign-in is stored, and the
   Keychain key once the vault is empty. It keeps the profile's upload
   ledger, and the key with it. `profiles remove <NAME>` removes a profile's
-  sign-in and ledger from this machine without revoking the grant.
+  sign-in and ledger from this machine without revoking the grant. With the
+  vault's key lost it leaves the ledger, and says so.
 - On an install from before profiles, the first command that changes the
   settings copies them as they were to `config.json.pre-profiles`, beside
   `config.json`. After a return to 0.1.x and another upgrade it replaces that

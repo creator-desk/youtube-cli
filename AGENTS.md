@@ -59,7 +59,11 @@ changes. Its channel is in its config settings. The
 profile that adopted the earlier sign-in keeps `signin`, `upload/…` and the
 config's top-level `channel` where they were. `client/secret`, the OAuth
 client, is shared; the names `client` and `upload` are refused as profiles
-(`ProfileHost::reserved_names`).
+(`ProfileHost::reserved_names`), and cli-common refuses `drive`.
+A ledger entry names its channel. `posts create` refuses a match for the same
+channel in a ledger no profile has (`ledger::ownerless`) like one of its own;
+an entry without a channel only warns, and what does not read never fails it.
+`profiles remove` and `auth logout` work with the vault's key lost.
 Every config write goes through `config::update` (`ConfigStore::update`, a
 locked read-modify-write), never a load and a `save`. Google, the vault and
 prompts come first, outside the lock; the change then checks again what they
@@ -88,7 +92,8 @@ is what stops a second post; only `profiles remove` and `posts forget`
 delete it. A message about files that do not decrypt names the vault's
 directory.
 
-A command the CLI prints carries the profile: `ProfileUse::command`, or
+A command the CLI prints carries the profile, by the name it has then:
+`ProfileUse::command`, called where the message is made, or
 `--profile <NAME>` where no profile is known.
 `tests/cli_surface.rs` scans the sources for one that does not.
 

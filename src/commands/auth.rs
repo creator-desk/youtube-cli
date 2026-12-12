@@ -283,6 +283,10 @@ pub fn status_with<T: Transport>(ctx: &Ctx, a: &StatusArgs, t: &T) -> Result<(),
             }
         }
     }
+    // The check asks Google, so a rename may have landed since.
+    if let Some(name) = profile.called() {
+        v["profile"] = name.as_str().into();
+    }
     strip_nulls(&mut v);
     let login = profile.login();
     output::emit(ctx.json(), "auth-status", v, |v| {
@@ -376,15 +380,24 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
     let mut revoked = false;
     let mut revoke_error = None;
     if stored && !a.keep_grant {
-        if let Some(tokens) = vault::load_tokens(ctx.vault.as_ref(), &prof.signin)? {
-            let token = tokens
-                .refresh_token
-                .clone()
-                .unwrap_or(tokens.access_token.clone());
-            match revoke(t, cfg.revoke_url(), &token) {
-                Ok(r) => revoked = r,
-                Err(e) => revoke_error = Some(e),
+        match vault::load_tokens(ctx.vault.as_ref(), &prof.signin) {
+            Ok(Some(tokens)) => {
+                let token = tokens
+                    .refresh_token
+                    .clone()
+                    .unwrap_or(tokens.access_token.clone());
+                match revoke(t, cfg.revoke_url(), &token) {
+                    Ok(r) => revoked = r,
+                    Err(e) => revoke_error = Some(e),
+                }
             }
+            Ok(None) => {}
+            // The Keychain did not answer: nothing is done, so the same
+            // command can revoke it later.
+            Err(e) if e.exit_code() == 5 => return Err(e),
+            // With the vault's key lost it can never be revoked from here, and
+            // that must not keep it on the machine.
+            Err(e) => revoke_error = Some(e),
         }
     }
     let removed = ctx.lock.forget(|| ctx.vault.delete(&prof.signin))?;
@@ -401,7 +414,7 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
             now.set_channel_of(&prof.name, None)?;
         }
         if !a.forget {
-            return Ok((false, (false, None)));
+            return Ok((false, (prof.name, false, None)));
         }
         // The earlier config's copy goes with the adopted profile's sign-in
         // or with the client, and stays when neither does.
@@ -410,17 +423,17 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
         // another sign-in needs.
         if now.client_id.is_some() && now.client_id != cfg.client_id {
             let why = "another command stored a different client while this one ran";
-            return Ok((adopted, (false, Some(why.to_string()))));
+            return Ok((adopted, (prof.name, false, Some(why.to_string()))));
         }
         if let Some(why) = client_kept(ctx, now)? {
             let stored = now.client_id.is_some() || ctx.vault.contains(vault::CLIENT_SECRET)?;
-            return Ok((adopted, (false, stored.then_some(why))));
+            return Ok((adopted, (prof.name, false, stored.then_some(why))));
         }
         let had_id = now.client_id.take().is_some();
         let had_secret = ctx.vault.delete(vault::CLIENT_SECRET)?;
-        Ok((true, (had_id || had_secret, None)))
+        Ok((true, (prof.name, had_id || had_secret, None)))
     };
-    let (client_removed, client_kept) = if a.forget {
+    let (name, client_removed, client_kept) = if a.forget {
         // Under the refresh lock no renewal stores a sign-in while the entries
         // are listed. A sign-in stored after that meets the config without
         // its client, refuses and takes itself back (`undo_signin`).
@@ -431,7 +444,7 @@ pub fn logout_doc<T: Transport>(ctx: &Ctx, a: &LogoutArgs, t: &T) -> Result<Valu
     };
     let key_removed = a.forget && ctx.vault.clear_if_empty()?;
     let mut v = json!({
-        "profile": prof.name.as_str(),
+        "profile": name.as_str(),
         "removed": removed,
         "revoked": revoked,
         "client_removed": client_removed,
