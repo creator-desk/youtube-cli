@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use pk_cli_config::profile::ProfileName;
+use pk_cli_core::transport::{HttpRequest, HttpResponse, Transport};
 use pk_cli_core::CliError;
 use pk_cli_secrets::Secret;
 use support::*;
@@ -1851,6 +1852,11 @@ fn a_logout_and_a_sign_in_stop_when_the_key_is_not_given() {
         };
         let e = auth::login_with(&ctx, &args, &g).unwrap_err();
         assert_eq!(e.exit_code(), code, "{e}");
+        // Nor does a check call the sign-in lapsed.
+        let e = auth::status_with(&ctx, &StatusArgs { check: true }, &g).unwrap_err();
+        assert!(e.key_not_given() && e.exit_code() == code, "{e}");
+        assert!(!e.to_string().contains("auth login"), "{e}");
+        assert!(ctx.vault.before_signin().unwrap_err().key_not_given());
         assert_eq!(g.calls(), 0);
         assert!(yvault::load_tokens(&given, SIGNIN).unwrap().is_some());
         assert!(given.contains(yvault::CLIENT_SECRET).unwrap());
@@ -1864,6 +1870,21 @@ fn a_logout_and_a_sign_in_stop_when_the_key_is_not_given() {
         let doc = auth::logout_doc(&ctx, &args, &g).unwrap();
         assert_eq!(doc["removed"], true);
     }
+}
+
+/// YouTube not reached says nothing of the sign-in.
+#[test]
+fn a_check_that_reaches_no_one_calls_no_sign_in_lapsed() {
+    struct Offline;
+    impl Transport for Offline {
+        async fn send(&self, _: HttpRequest) -> Result<HttpResponse, CliError> {
+            Err(CliError::Upstream("offline".into()))
+        }
+    }
+    let dir = temp_dir();
+    let (ctx, _) = signed_in(&dir);
+    let e = auth::status_with(&ctx, &StatusArgs { check: true }, &Offline).unwrap_err();
+    assert_eq!((e.exit_code(), e.message()), (5, "offline"));
 }
 
 /// One sign-in that does not read, in a vault whose key does, is removed.
