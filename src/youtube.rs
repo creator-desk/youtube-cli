@@ -407,7 +407,7 @@ pub fn complete_threads<T: Transport>(
         if total > top.replies.len() as u64 {
             match all_replies(s, &top.comment_id, &top.post_id, mine) {
                 Ok(r) => top.replies = r,
-                Err(e) if e.is_auth() => return Err(e),
+                Err(e) if e.is_auth() || e.key_not_given() => return Err(e),
                 Err(e) => {
                     top.replies_cut = true;
                     error = Some(e);

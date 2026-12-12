@@ -477,7 +477,9 @@ pub fn send_file<T: Transport>(
                 at = n;
             }
             Step::Expired => return Err(expired()),
-            Step::Retry(e) if e.reason() == Some(FATAL) || e.is_auth() => return Err(e),
+            Step::Retry(e) if e.reason() == Some(FATAL) || e.is_auth() || e.key_not_given() => {
+                return Err(e)
+            }
             Step::Retry(e) => {
                 failures += 1;
                 if failures >= PIECE_ATTEMPTS {
