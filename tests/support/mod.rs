@@ -8,14 +8,16 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use pk_cli_auth::oauth::{TokenResponse, TokenSet};
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_config::profile::ProfileName;
+use pk_cli_auth::vault::{KeyStore, MemoryKeys, ProfileRemoval, Vault as Sealed};
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{ProfileName, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::transport::{HttpRequest, HttpResponse, Transport};
-use pk_cli_core::{CliError, CommonArgs};
+use pk_cli_core::{CliError, CommonArgs, Reason};
 use pk_cli_secrets::Secret;
 use serde_json::{json, Value};
 
@@ -27,7 +29,8 @@ pub const BASE: &str = "http://127.0.0.1:9";
 pub const CHANNEL: &str = "UCtestchannel00000000001";
 pub const UPLOADS: &str = "UUtestchannel00000000001";
 pub const CLIENT_ID: &str = "000-test.apps.googleusercontent.com";
-/// The profile every test context acts as, and its vault entries.
+/// The profile every test context acts as, and its vault entries. It is one
+/// from before storage names, kept under its own name.
 pub const TEST_PROFILE: &str = "work";
 pub const SIGNIN: &str = "work/signin";
 pub const UPLOADS_PREFIX: &str = "work/upload/";
@@ -487,9 +490,10 @@ pub fn ctx(dir: &Path) -> (Ctx, Arc<MemoryVault>) {
         ..Config::default()
     };
     let mut cfg = cfg;
-    cfg.profiles.add(ProfileName::parse(TEST_PROFILE).unwrap());
+    cfg.profiles
+        .add_keyed_by_name(ProfileName::parse(TEST_PROFILE).unwrap());
     store.save(&cfg).unwrap();
-    let profile = ProfileUse::of(&cfg.profiles, ProfileName::parse(TEST_PROFILE).unwrap());
+    let profile = ProfileUse::of(&cfg.profiles, ProfileName::parse(TEST_PROFILE).unwrap()).unwrap();
     vault
         .write(vault::CLIENT_SECRET, &Secret::new("test-client-secret"))
         .unwrap();
@@ -586,12 +590,109 @@ impl Vault for SignedInAgain {
     fn place(&self) -> String {
         self.inner.place()
     }
-    fn rename_profile(&self, from: &str, to: &str) -> Result<vault::ProfileMove, CliError> {
-        self.inner.rename_profile(from, to)
+    fn remove_owned(&self, gone: &StoredProfile) -> Result<ProfileRemoval, CliError> {
+        self.inner.remove_owned(gone)
     }
-    fn remove_profile(&self, name: &str) -> Result<vault::ProfileMove, CliError> {
-        self.inner.remove_profile(name)
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        self.inner.leftovers(args, found)
     }
+    fn remove_leftover(&self, left: &Leftover) -> Result<ProfileRemoval, CliError> {
+        self.inner.remove_leftover(left)
+    }
+}
+
+/// What a [`Changing`] vault does once.
+pub type Change = Box<dyn FnOnce(&MemoryVault) + Send>;
+
+/// A vault another command changes right after this one's first read of
+/// `entry`.
+pub struct Changing {
+    pub inner: Arc<MemoryVault>,
+    pub entry: String,
+    pub change: Mutex<Option<Change>>,
+}
+
+impl Vault for Changing {
+    fn read(&self, name: &str) -> Result<Option<Secret>, CliError> {
+        let found = self.inner.read(name);
+        if name == self.entry {
+            if let Some(change) = self.change.lock().unwrap().take() {
+                change(&self.inner);
+            }
+        }
+        found
+    }
+    fn write(&self, name: &str, value: &Secret) -> Result<(), CliError> {
+        self.inner.write(name, value)
+    }
+    fn delete(&self, name: &str) -> Result<bool, CliError> {
+        self.inner.delete(name)
+    }
+    fn names(&self) -> Result<Vec<String>, CliError> {
+        self.inner.names()
+    }
+    fn contains(&self, name: &str) -> Result<bool, CliError> {
+        self.inner.contains(name)
+    }
+    fn count(&self) -> Result<usize, CliError> {
+        self.inner.count()
+    }
+    fn clear_if_empty(&self) -> Result<bool, CliError> {
+        self.inner.clear_if_empty()
+    }
+    fn place(&self) -> String {
+        self.inner.place()
+    }
+    fn remove_owned(&self, gone: &StoredProfile) -> Result<ProfileRemoval, CliError> {
+        self.inner.remove_owned(gone)
+    }
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        self.inner.leftovers(args, found)
+    }
+    fn remove_leftover(&self, left: &Leftover) -> Result<ProfileRemoval, CliError> {
+        self.inner.remove_leftover(left)
+    }
+}
+
+/// A Keychain that answers everything with its error.
+pub struct Refusing(pub CliError);
+
+impl KeyStore for Refusing {
+    fn get(&self, _: &str) -> Result<Option<Secret>, CliError> {
+        Err(self.0.clone())
+    }
+    fn set(&self, _: &str, _: &Secret) -> Result<(), CliError> {
+        Err(self.0.clone())
+    }
+    fn delete(&self, _: &str) -> Result<bool, CliError> {
+        Err(self.0.clone())
+    }
+}
+
+/// How a Keychain does not give a key that is not lost: the dialog denied
+/// (exit 1), refused or not answered (exit 3, with the reason a damaged entry
+/// has), and the Keychain not reached (exit 5).
+pub fn refusals() -> [CliError; 3] {
+    [
+        CliError::Keychain("denied".into()),
+        CliError::Auth("not answered".into()).because(Reason::CredentialUnreadable),
+        CliError::Upstream("not reached".into()).because(Reason::KeychainUnreachable),
+    ]
+}
+
+/// The entries of `from` in a vault on disk whose Keychain gives its key, and
+/// the same files behind `keys`.
+pub fn sealed(
+    dir: &Path,
+    from: &MemoryVault,
+    keys: impl KeyStore + 'static,
+) -> (Sealed, Arc<Sealed>) {
+    let dir = dir.join("vault");
+    let given = Sealed::new(MemoryKeys::new(), dir.clone());
+    for n in from.names().unwrap() {
+        given.put(&n, &from.read(&n).unwrap().unwrap()).unwrap();
+    }
+    (given, Arc::new(Sealed::new(keys, dir)))
 }
 
 /// The test's config file, as another command opens it.

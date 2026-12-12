@@ -42,7 +42,7 @@ pub enum Command {
     #[command(subcommand)]
     Auth(AuthCmd),
     /// The profiles (one channel each) this install keeps: list, add,
-    /// rename, remove, adopt. Needs no --profile.
+    /// rename, remove, adopt, leftovers. Needs no --profile.
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// The signed-in channel: its id, handle, address, description,
@@ -159,8 +159,8 @@ pub enum PostsCmd {
     /// Upload a video with its caption, now or at a set time
     /// (post-create/v1). Asks first unless --force. A rerun with the same
     /// file resumes an interrupted upload, and refuses a finished one
-    /// unless --again. Costs one of the project's 100 uploads a day and 1
-    /// unit to read the result back.
+    /// unless --again. Costs one of the project's 100 uploads a day, and 2
+    /// units to check the channel and read the result back.
     Create(CreateArgs),
     /// The channel's videos, newest first, with their counts
     /// (post-list/v1). About 2 units per 50 videos.
@@ -172,12 +172,29 @@ pub enum PostsCmd {
         id: String,
     },
     /// The local upload ledger: files sent from this machine, finished or
-    /// still open (upload-list/v1). Makes no request.
+    /// still open (upload-list/v1). Also lists posts to this channel that a
+    /// ledger no profile has holds (`ownerless`); `posts forget` does not
+    /// remove those, see `posts recover`. Makes no request.
     Uploads,
+    /// Add the entries of an upload ledger no profile has, as a lost config
+    /// leaves behind, to this profile's (upload-ledger-recovered/v1). Only
+    /// those of the profile's channel, so it has to be signed in. The other
+    /// ledger stays. Makes no request.
+    Recover {
+        /// The storage name `profiles leftovers` lists, or `upload` for the
+        /// ledger from before profiles.
+        storage_name: String,
+        /// Take the entries that do not name a channel too, as versions
+        /// before 0.2.0 wrote them: they can be another channel's. An upload
+        /// still open among them is not resumed.
+        #[arg(long)]
+        include_no_channel: bool,
+    },
     /// Remove a file's entry from the upload ledger, so the next `posts
     /// create` of it starts over. Touches nothing on YouTube.
     Forget {
-        /// The file's SHA-256, as `posts uploads` lists it.
+        /// The file's SHA-256, as `posts uploads` lists it for this
+        /// profile's own entries.
         sha256: String,
         /// Say what would be removed, without removing it.
         #[arg(long)]
@@ -335,7 +352,7 @@ pub enum CommentsCmd {
     Unanswered,
     /// Reply to a comment on one of the channel's videos, as the channel:
     /// `reply <POST_ID> <COMMENT_ID> <TEXT>`, or `reply <COMMENT_ID> <TEXT>
-    /// --post <POST_ID>`. Asks first unless --force. 50 units, and about 4
+    /// --post <POST_ID>`. Asks first unless --force. 50 units, and about 5
     /// to check and read back.
     Reply(ReplyArgs),
 }

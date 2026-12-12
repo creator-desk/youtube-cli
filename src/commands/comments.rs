@@ -299,7 +299,11 @@ pub fn reply_doc<T: Transport>(ctx: &Ctx, a: &ReplyArgs, t: &T) -> Result<Value,
             ),
         )?;
     }
-    let s = ctx.session(t)?;
+    let s = if a.dry_run {
+        ctx.session(t)?
+    } else {
+        ctx.session_as(t, &channel)?
+    };
     let target = youtube::comment_by_id(&s, comment_id)?;
     let parent =
         youtube::text(&target["snippet"]["parentId"]).unwrap_or_else(|| comment_id.to_string());

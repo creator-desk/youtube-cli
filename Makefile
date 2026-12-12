@@ -70,7 +70,7 @@ smoke: release
 	@$(SMOKE) --profile work posts list --json >/dev/null 2>&1; test $$? -eq 3
 	@$(SMOKE) --profile work comments unanswered --json >/dev/null 2>&1; test $$? -eq 3
 	@! $(SMOKE) --profile work posts create $(SMOKE_DIR)/clip.mp4 --caption x --privacy public --json >/dev/null 2>&1
-	@for c in "auth login" "auth status" "auth logout" "auth set-client" "auth key" 		"channel" "accounts list" "posts create" "posts list" "posts get" "posts uploads" 		"posts forget" "comments list" "comments unanswered" "comments reply" 		"categories" "quota" "api" "config set" "config show" "self-update" \
+	@for c in "auth login" "auth status" "auth logout" "auth set-client" "auth key" 		"channel" "accounts list" "posts create" "posts list" "posts get" "posts uploads" "posts recover" 		"posts forget" "comments list" "comments unanswered" "comments reply" 		"categories" "quota" "api" "config set" "config show" "self-update" \
 		"profiles list" "profiles add" "profiles rename" "profiles remove" "profiles adopt"; do 		$(SMOKE) $$c --help >/dev/null || exit 1; done
 	@echo "smoke ok"
 

@@ -232,6 +232,7 @@ fn an_upload_that_loses_its_connection_resumes_and_posts_once() {
     let again = posts::create_doc(&ctx, &create_args(&file), &g).unwrap_err();
     assert_eq!(again.exit_code(), 2);
     assert!(again.message().contains("already posted"), "{again}");
+    assert_eq!(again.to_json()["error"]["reason"], "already_posted");
     assert_eq!(g.state.borrow().opened, 1);
 
     // --again posts it a second time.
@@ -263,6 +264,7 @@ fn a_rerun_finishes_an_upload_a_dead_network_stopped() {
             sha256: sha.clone(),
             size: d.size,
             title: d.title.clone(),
+            channel: None,
             details: Some(ledger::sha256_text(&d.resource().to_string())),
             session: Some(session.clone()),
             video_id: None,
@@ -281,6 +283,12 @@ fn a_rerun_finishes_an_upload_a_dead_network_stopped() {
         .session
         .is_some());
 
+    let mut category = create_args(&file);
+    category.category = Some("music".into());
+    let e = posts::create_doc(&ctx, &category, &g).unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    assert_eq!(e.to_json()["error"]["reason"], "category_invalid");
+
     // Other details cannot resume it.
     g.state.borrow_mut().unreachable = false;
     let mut other = create_args(&file);
@@ -288,6 +296,7 @@ fn a_rerun_finishes_an_upload_a_dead_network_stopped() {
     let e = posts::create_doc(&ctx, &other, &g).unwrap_err();
     assert_eq!(e.exit_code(), 2);
     assert!(e.message().contains("other details"), "{e}");
+    assert_eq!(e.to_json()["error"]["reason"], "upload_unfinished");
 
     // The same command resumes from the first piece, in the same session.
     let doc = posts::create_doc(&ctx, &args, &g).unwrap();
@@ -316,6 +325,7 @@ fn an_expired_session_starts_the_upload_over_once() {
             sha256: sha,
             size: d.size,
             title: d.title.clone(),
+            channel: None,
             details: Some(ledger::sha256_text(&d.resource().to_string())),
             session: Some(stale),
             video_id: None,
@@ -1036,7 +1046,6 @@ fn every_document_reads_as_social_v1() {
 
 #[test]
 fn the_adopted_profile_uses_the_earlier_sign_in_where_it_is() {
-    use youtube::commands::ProfileUse;
     let dir = temp_dir();
     // What the CLI kept before profiles: the sign-in at `signin`, the
     // channel at the config's top level, a ledger under `upload/`.
@@ -1056,7 +1065,7 @@ fn the_adopted_profile_uses_the_earlier_sign_in_where_it_is() {
         .adopt_legacy(home.clone(), yvault::SIGNIN)
         .unwrap();
     ctx.store.save(&cfg).unwrap();
-    ctx.profile = Some(ProfileUse::of(&cfg.profiles, home));
+    ctx.profile = Some(ProfileUse::of(&cfg.profiles, home).unwrap());
     let account = ctx.profile().unwrap().clone();
     assert_eq!(account.signin, "signin");
     assert_eq!(account.uploads, "upload/");
@@ -1067,10 +1076,8 @@ fn the_adopted_profile_uses_the_earlier_sign_in_where_it_is() {
     auth::status_with(&ctx, &StatusArgs { check: true }, &g).unwrap();
     assert_eq!(g.calls(), 1);
     // Profile `work`, never signed in, is still signed out.
-    ctx.profile = Some(ProfileUse::of(
-        &cfg.profiles,
-        ProfileName::parse(TEST_PROFILE).unwrap(),
-    ));
+    ctx.profile =
+        Some(ProfileUse::of(&cfg.profiles, ProfileName::parse(TEST_PROFILE).unwrap()).unwrap());
     assert_eq!(ctx.channel().unwrap_err().exit_code(), 3);
     assert_eq!(ctx.session(&g).err().unwrap().exit_code(), 3);
 }
@@ -1119,7 +1126,7 @@ fn the_way_back_to_0_1_and_up_again_gives_back_working_profiles() {
     ctx.update_config(|c| c.profiles.adopt_legacy(work.clone(), yvault::SIGNIN))
         .unwrap();
     ctx.update_config(|c| {
-        c.profiles.add(home.clone());
+        c.profiles.add_keyed_by_name(home.clone());
         c.set_channel_of(&work, Some(channel.clone()))?;
         c.set_channel_of(&home, Some(channel.clone()))
     })
@@ -1182,7 +1189,7 @@ fn the_way_back_to_0_1_and_up_again_gives_back_working_profiles() {
         (&work, yvault::SIGNIN, "upload/"),
         (&home, "home/signin", "home/upload/"),
     ] {
-        let prof = ProfileUse::of(&cfg.profiles, name.clone());
+        let prof = ProfileUse::of(&cfg.profiles, name.clone()).unwrap();
         assert_eq!(
             (prof.signin.as_str(), prof.uploads.as_str()),
             (signin, uploads)
@@ -1230,8 +1237,7 @@ fn forget_leaves_a_sign_in_no_profile_has_adopted() {
         .unwrap()
         .unwrap();
     yvault::save_tokens(vault.as_ref(), yvault::SIGNIN, &tokens).unwrap();
-    // Entries no configured profile points to: a rename that moved them but
-    // did not commit.
+    // Entries no configured profile points to (`profiles leftovers`).
     for n in ["gone/signin", "gone/upload/aa"] {
         vault.write(n, &Secret::new("kept")).unwrap();
     }
@@ -1361,7 +1367,7 @@ fn forget_takes_the_earlier_configs_copy_only_with_what_it_names() {
     yvault::save_tokens(vault.as_ref(), SIGNIN, &tokens).unwrap();
     let cfg = ctx.config().unwrap();
     let old = ProfileName::parse("old").unwrap();
-    ctx.profile = Some(ProfileUse::of(&cfg.profiles, old));
+    ctx.profile = Some(ProfileUse::of(&cfg.profiles, old).unwrap());
     let doc = auth::logout_doc(&ctx, &args(false), &g).unwrap();
     assert!(doc.get("client_kept").is_none(), "not asked to forget");
     assert!(copy.exists());
@@ -1373,7 +1379,7 @@ fn forget_takes_the_earlier_configs_copy_only_with_what_it_names() {
     std::fs::write(&copy, "{}").unwrap();
     let cfg = ctx.config().unwrap();
     let work = ProfileName::parse(TEST_PROFILE).unwrap();
-    ctx.profile = Some(ProfileUse::of(&cfg.profiles, work));
+    ctx.profile = Some(ProfileUse::of(&cfg.profiles, work).unwrap());
     let doc = auth::logout_doc(&ctx, &args(true), &g).unwrap();
     assert_eq!(doc["client_removed"], true);
     assert_eq!(doc["vault_key_removed"], true);
@@ -1421,6 +1427,17 @@ fn a_sign_in_does_not_undo_what_changed_while_the_browser_was_open() {
     assert!(!cfg.profiles.contains(&work()) && cfg.profiles.contains(&home()));
     assert_eq!(entries, [yvault::CLIENT_SECRET]);
 
+    // Removed and added again: another profile, which gets no sign-in.
+    let (e, ctx, entries) = sign_in_while(|c| {
+        let work = ProfileName::parse(TEST_PROFILE).unwrap();
+        c.profiles.remove(&work);
+        c.profiles.add(work);
+    });
+    assert_eq!(e.exit_code(), 1);
+    assert_eq!(entries, [yvault::CLIENT_SECRET]);
+    let cfg = ctx.config().unwrap();
+    assert!(cfg.channel_of(&work()).unwrap().is_none());
+
     // Another OAuth client meanwhile: it stays, and no channel is recorded
     // for a sign-in it could not renew.
     let (e, ctx, _) =
@@ -1429,6 +1446,62 @@ fn a_sign_in_does_not_undo_what_changed_while_the_browser_was_open() {
     let cfg = ctx.config().unwrap();
     assert!(cfg.client_id.unwrap().starts_with("001-"));
     assert!(ctx.channel().is_err());
+}
+
+/// A rename while the browser is open changes nothing the sign-in stores: it
+/// is the renamed profile's, and a new profile of the earlier name has none.
+#[test]
+fn a_sign_in_whose_profile_is_renamed_meanwhile_is_its_own() {
+    let dir = temp_dir();
+    let (mut ctx, vault) = ctx(&dir);
+    let store = store(&dir);
+    let browser = answering_browser();
+    ctx.open = Box::new(move |url| {
+        youtube::config::update(&store, |c| {
+            c.profiles.rename(&profile("work"), &profile("own"))?;
+            Ok(c.profiles.add(profile("work")))
+        })
+        .unwrap();
+        browser(url)
+    });
+    let args = LoginArgs {
+        login_hint: None,
+        no_browser: false,
+        timeout: 1,
+    };
+    auth::login_with(&ctx, &args, &FakeGoogle::new()).unwrap();
+    assert_eq!(vault.names().unwrap(), [yvault::CLIENT_SECRET, SIGNIN]);
+    let cfg = ctx.config().unwrap();
+    let channel = |n: &str| cfg.channel_of(&profile(n)).unwrap().map(|c| c.id);
+    assert_eq!(channel("own").as_deref(), Some(CHANNEL));
+    assert_eq!(channel("work"), None);
+    // This command goes on as the profile it started as.
+    assert_eq!(ctx.channel().unwrap().id, CHANNEL);
+}
+
+/// A renewal whose profile is removed while Google answers stores nothing.
+#[test]
+fn a_renewal_does_not_bring_a_removed_profile_back() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let other = store(&dir);
+    let t = Meanwhile {
+        google: FakeGoogle::new(),
+        during: |r: &pk_cli_core::transport::HttpRequest| {
+            if r.url.ends_with("/token") {
+                youtube::config::update(&other, |c| {
+                    c.profiles.remove(&profile("work"));
+                    Ok(c.profiles.add(profile("work")))
+                })
+                .unwrap();
+                vault.delete(SIGNIN).unwrap();
+            }
+        },
+    };
+    let s = ctx.session(&t).unwrap();
+    let refused = s.tokens().access_token.clone();
+    assert_eq!(s.renew(Some(&refused)).unwrap_err().exit_code(), 1);
+    assert_eq!(vault.names().unwrap(), [yvault::CLIENT_SECRET]);
 }
 
 fn profile(name: &str) -> ProfileName {
@@ -1539,23 +1612,41 @@ fn a_logout_keeps_what_another_command_stored_meanwhile() {
     assert!(ctx.config().unwrap().profiles.is_empty());
 }
 
+/// `profiles remove work`, as another command does it while this one runs.
+fn remove_work(dir: &std::path::Path, vault: &yvault::MemoryVault) {
+    let store = store(dir);
+    let host = youtube::commands::profiles::Host {
+        store: &store,
+        vault,
+        lock: &pk_cli_auth::refresh_lock::RefreshLock::at(dir.join("refresh.lock")),
+        note: &|_| {},
+    };
+    let cmd = pk_cli_config::profile::command::ProfilesCommand::Remove {
+        name: "work".into(),
+        force: true,
+    };
+    let quiet = pk_cli_core::CommonArgs {
+        quiet: true,
+        ..Default::default()
+    };
+    youtube::commands::profiles::run(&cmd, &host, &quiet).unwrap();
+}
+
 #[test]
-fn an_upload_does_not_recreate_a_renamed_profiles_ledger() {
-    // Renamed as the upload session opens: `committed` says whether the
-    // config already has the new name or only the entries have moved.
-    for committed in [false, true] {
+fn an_upload_does_not_recreate_a_removed_profiles_ledger() {
+    // Removed as the upload session opens, and then added again or not.
+    for added in [false, true] {
         let dir = temp_dir();
         let (ctx, vault) = signed_in(&dir);
         let file = video_file(&dir, "clip.mp4", 600_000);
-        let other = store(&dir);
         let t = Meanwhile {
             google: FakeGoogle::new(),
             during: |r: &pk_cli_core::transport::HttpRequest| {
                 if r.method == "POST" {
-                    vault.rename_profile("work", "own").unwrap();
-                    if committed {
-                        youtube::config::update(&other, |c| {
-                            c.profiles.rename(&profile("work"), &profile("own"))
+                    remove_work(&dir, &vault);
+                    if added {
+                        youtube::config::update(&store(&dir), |c| {
+                            Ok(c.profiles.add(profile("work")))
                         })
                         .unwrap();
                     }
@@ -1566,41 +1657,942 @@ fn an_upload_does_not_recreate_a_renamed_profiles_ledger() {
         assert_eq!(e.exit_code(), 1, "{e}");
         assert_eq!(t.google.count("PUT", "/upload/youtube/v3/videos"), 0);
         assert!(uploaded(&t.google).is_empty());
-        assert_eq!(
-            vault.names().unwrap(),
-            [yvault::CLIENT_SECRET, "own/signin"],
-            "committed: {committed}"
-        );
+        assert_eq!(vault.names().unwrap(), [yvault::CLIENT_SECRET]);
     }
 
-    // Renamed once bytes are going: the finished record follows the open one.
+    // Removed once bytes are going: the post lands, and no record is left.
     let dir = temp_dir();
     let (ctx, vault) = signed_in(&dir);
     let file = video_file(&dir, "clip.mp4", 600_000);
-    let other = store(&dir);
-    let renamed = std::cell::Cell::new(false);
+    let done = std::cell::Cell::new(false);
     let t = Meanwhile {
         google: FakeGoogle::new(),
         during: |r: &pk_cli_core::transport::HttpRequest| {
-            if r.method == "PUT" && !renamed.replace(true) {
-                vault.rename_profile("work", "own").unwrap();
-                youtube::config::update(&other, |c| {
-                    c.profiles.rename(&profile("work"), &profile("own"))
-                })
-                .unwrap();
+            if r.method == "PUT" && !done.replace(true) {
+                remove_work(&dir, &vault);
             }
         },
     };
     posts::create_doc(&ctx, &create_args(&file), &t).unwrap();
     assert_eq!(uploaded(&t.google).len(), 1);
+    assert_eq!(vault.names().unwrap(), [yvault::CLIENT_SECRET]);
+}
+
+/// A rename at any point of an upload leaves its record in place, and a rerun
+/// under the new name refuses the file.
+#[test]
+fn an_upload_keeps_its_ledger_through_a_rename() {
+    for at in ["POST", "PUT"] {
+        let dir = temp_dir();
+        let (mut ctx, vault) = signed_in(&dir);
+        let file = video_file(&dir, "clip.mp4", 600_000);
+        let renamed = std::cell::Cell::new(false);
+        let t = Meanwhile {
+            google: FakeGoogle::new(),
+            during: |r: &pk_cli_core::transport::HttpRequest| {
+                if r.method == at && !renamed.replace(true) {
+                    youtube::config::update(&store(&dir), |c| {
+                        c.profiles.rename(&profile("work"), &profile("own"))?;
+                        Ok(c.profiles.add(profile("work")))
+                    })
+                    .unwrap();
+                }
+            },
+        };
+        posts::create_doc(&ctx, &create_args(&file), &t).unwrap();
+        assert_eq!(uploaded(&t.google).len(), 1);
+        let sha = ledger::sha256_file(&file).unwrap();
+        let entry = ledger::load(vault.as_ref(), UPLOADS_PREFIX, &sha)
+            .unwrap()
+            .unwrap();
+        assert!(entry.video_id.is_some() && entry.session.is_none());
+
+        let cfg = ctx.config().unwrap();
+        ctx.profile = Some(ProfileUse::of(&cfg.profiles, profile("own")).unwrap());
+        let e = posts::create_doc(&ctx, &create_args(&file), &FakeGoogle::new()).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert!(e.to_string().contains("already posted"), "{e}");
+    }
+}
+
+/// `work` renamed to `own`, and another profile added under its earlier name.
+fn give_away_the_name(dir: &std::path::Path) {
+    youtube::config::update(&store(dir), |c| {
+        c.profiles.rename(&profile("work"), &profile("own"))?;
+        Ok(c.profiles.add(profile("work")))
+    })
+    .unwrap();
+}
+
+/// The profile as the binary looks it up, so it is followed through a rename.
+fn require_work(ctx: &mut Ctx) {
+    let mut arg = pk_cli_config::profile::ProfileArg::default();
+    arg.profile = Some("work".into());
+    ctx.require(&arg).unwrap();
+}
+
+/// A network that goes down with the first piece, while the profile is
+/// renamed: the remedy is for the profile that was uploading.
+#[test]
+fn a_failed_uploads_remedy_names_the_profile_as_it_is_called_now() {
+    use pk_cli_core::transport::{HttpRequest, HttpResponse, Transport};
+    struct Down<'a> {
+        google: FakeGoogle,
+        dir: &'a std::path::Path,
+        change: fn(&std::path::Path),
+        done: std::cell::Cell<bool>,
+    }
+    impl Transport for Down<'_> {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, CliError> {
+            if request.method != "PUT" {
+                return self.google.send(request).await;
+            }
+            if !self.done.replace(true) {
+                (self.change)(self.dir);
+            }
+            Err(CliError::Upstream("no route".into()))
+        }
+    }
+    let removed: fn(&std::path::Path) = |dir| {
+        youtube::config::update(&store(dir), |c| Ok(c.profiles.remove(&profile("work")))).unwrap();
+    };
+    for (change, want) in [
+        (
+            give_away_the_name as fn(&std::path::Path),
+            "youtube --profile own posts create",
+        ),
+        (removed, "youtube --profile <NAME> posts create"),
+    ] {
+        let dir = temp_dir();
+        let (mut ctx, _vault) = signed_in(&dir);
+        require_work(&mut ctx);
+        let file = video_file(&dir, "clip.mp4", 600_000);
+        let t = Down {
+            google: FakeGoogle::new(),
+            dir: &dir,
+            change,
+            done: false.into(),
+        };
+        let e = posts::create_doc(&ctx, &create_args(&file), &t).unwrap_err();
+        assert!(e.remedy().unwrap().contains(want), "{e}");
+    }
+}
+
+/// A rename while Google revokes the grant: the document names the profile
+/// that was signed out, and the other one keeps its sign-in.
+#[test]
+fn a_logout_names_the_profile_as_it_is_called_now() {
+    for forget in [false, true] {
+        let dir = temp_dir();
+        let (mut ctx, vault) = signed_in(&dir);
+        require_work(&mut ctx);
+        let t = Meanwhile {
+            google: FakeGoogle::new(),
+            during: |_: &_| give_away_the_name(&dir),
+        };
+        let args = LogoutArgs {
+            keep_grant: false,
+            forget,
+        };
+        let doc = auth::logout_doc(&ctx, &args, &t).unwrap();
+        assert_eq!(doc["profile"], "own");
+        assert_eq!(doc["removed"], true);
+        assert!(!vault.contains(SIGNIN).unwrap());
+    }
+}
+
+/// With the vault's key lost a sign-in can still be removed here; that its
+/// grant stays at Google is said.
+#[test]
+fn a_logout_needs_no_vault_key() {
+    use pk_cli_auth::vault::{MemoryKeys, Vault as Sealed};
+    let dir = temp_dir();
+    let (mut ctx, _) = signed_in(&dir);
+    let sealed = |keys| Sealed::new(keys, dir.join("vault"));
+    sealed(MemoryKeys::new())
+        .put(SIGNIN, &Secret::new("{}"))
+        .unwrap();
+    ctx.vault = std::sync::Arc::new(sealed(MemoryKeys::new()));
+    let args = LogoutArgs {
+        keep_grant: false,
+        forget: false,
+    };
+    let g = FakeGoogle::new();
+    let doc = auth::logout_doc(&ctx, &args, &g).unwrap();
+    assert_eq!(
+        (&doc["removed"], &doc["revoked"]),
+        (&true.into(), &false.into())
+    );
+    assert!(doc["revoke_error"].is_string());
+    assert!(!ctx.vault.contains(SIGNIN).unwrap() && ctx.channel().is_err());
+}
+
+/// A key that was not given is not lost. A logout stops with nothing deleted
+/// and nothing sent to Google, and so does a new sign-in, before the browser.
+#[test]
+fn a_logout_and_a_sign_in_stop_when_the_key_is_not_given() {
+    for refused in refusals() {
+        let dir = temp_dir();
+        let (mut ctx, memory) = signed_in(&dir);
+        let code = refused.exit_code();
+        let (given, asked) = sealed(&dir, &memory, Refusing(refused));
+        ctx.vault = asked;
+        let g = FakeGoogle::new();
+        for (keep_grant, forget) in [(false, false), (false, true), (true, true)] {
+            let args = LogoutArgs { keep_grant, forget };
+            let e = auth::logout_doc(&ctx, &args, &g).unwrap_err();
+            assert_eq!(e.exit_code(), code, "{e}");
+        }
+        ctx.open = Box::new(|_: &str| panic!("the browser was opened"));
+        let args = LoginArgs {
+            login_hint: None,
+            no_browser: false,
+            timeout: 1,
+        };
+        let e = auth::login_with(&ctx, &args, &g).unwrap_err();
+        assert_eq!(e.exit_code(), code, "{e}");
+        assert_eq!(g.calls(), 0);
+        assert!(yvault::load_tokens(&given, SIGNIN).unwrap().is_some());
+        assert!(given.contains(yvault::CLIENT_SECRET).unwrap());
+        assert_eq!(ctx.channel().unwrap().id, CHANNEL);
+
+        // Nothing to revoke, nothing to read: the sign-in goes.
+        let args = LogoutArgs {
+            keep_grant: true,
+            forget: false,
+        };
+        let doc = auth::logout_doc(&ctx, &args, &g).unwrap();
+        assert_eq!(doc["removed"], true);
+    }
+}
+
+/// One sign-in that does not read, in a vault whose key does, is removed.
+#[test]
+fn a_logout_removes_a_damaged_sign_in() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    vault.write(SIGNIN, &Secret::new("{nope")).unwrap();
+    let args = LogoutArgs {
+        keep_grant: false,
+        forget: false,
+    };
+    let doc = auth::logout_doc(&ctx, &args, &FakeGoogle::new()).unwrap();
+    assert_eq!(
+        (&doc["removed"], &doc["revoked"]),
+        (&true.into(), &false.into())
+    );
+    assert!(doc["revoke_error"].is_string());
+    assert!(!vault.contains(SIGNIN).unwrap());
+}
+
+/// The tokens of another sign-in, which the stand-in takes as they are.
+fn other_signin() -> Secret {
+    Secret::new(
+        serde_json::json!({
+            "access_token": "ya29.test-access-token",
+            "token_type": "Bearer",
+            "refresh_token": "1//test-refresh-token-other",
+            "expires_in": 3600,
+            "obtained_at": youtube::session::now(),
+        })
+        .to_string(),
+    )
+}
+
+/// Another command holds the lock and stores a sign-in after this one deleted
+/// the first. Both were deleted here, so both grants are revoked.
+#[test]
+fn a_logout_revokes_every_sign_in_it_deletes() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let lock = pk_cli_auth::refresh_lock::RefreshLock::at(dir.join("refresh.lock"));
+    let (held, holding) = std::sync::mpsc::channel();
+    let v = vault.clone();
+    let other = std::thread::spawn(move || {
+        lock.hold(|| {
+            held.send(()).unwrap();
+            while v.contains(SIGNIN)? {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            v.write(SIGNIN, &other_signin())
+        })
+        .unwrap();
+    });
+    holding.recv().unwrap();
+    let args = LogoutArgs {
+        keep_grant: false,
+        forget: false,
+    };
+    let g = FakeGoogle::new();
+    let doc = auth::logout_doc(&ctx, &args, &g).unwrap();
+    other.join().unwrap();
+    assert_eq!(doc["revoked"], true);
+    assert!(!vault.contains(SIGNIN).unwrap());
+    assert_eq!(
+        g.state.borrow().revoked,
+        ["1//test-refresh-token", "1//test-refresh-token-other"]
+    );
+}
+
+/// Google hears of it while the sign-in is still stored, so a logout that is cut
+/// off there can be run again.
+#[test]
+fn a_logout_revokes_before_it_deletes() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let stored = std::cell::Cell::new(false);
+    let t = Meanwhile {
+        google: FakeGoogle::new(),
+        during: |_: &_| stored.set(vault.contains(SIGNIN).unwrap()),
+    };
+    let args = LogoutArgs {
+        keep_grant: false,
+        forget: false,
+    };
+    auth::logout_doc(&ctx, &args, &t).unwrap();
+    assert!(stored.get() && !vault.contains(SIGNIN).unwrap());
+    assert_eq!(t.google.state.borrow().revoked.len(), 1);
+}
+
+/// The lock stays another command's past the wait: the sign-in is deleted all
+/// the same, so its grant is revoked, and only then is the lock the error.
+#[test]
+fn a_logout_without_the_lock_still_revokes() {
+    for google_fails in [false, true] {
+        let dir = temp_dir();
+        let (mut ctx, vault) = signed_in(&dir);
+        let path = dir.join("refresh.lock");
+        let at = || pk_cli_auth::refresh_lock::RefreshLock::at(&path);
+        ctx.lock = at().wait_at_most(std::time::Duration::from_millis(50));
+        let g = FakeGoogle::new();
+        let args = LogoutArgs {
+            keep_grant: false,
+            forget: false,
+        };
+        let held = at();
+        let e = held
+            .hold(|| {
+                Ok(if google_fails {
+                    auth::logout_doc(&ctx, &args, &RevokeFails(&g))
+                } else {
+                    auth::logout_doc(&ctx, &args, &g)
+                })
+            })
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 5, "{e}");
+        assert!(!vault.contains(SIGNIN).unwrap());
+        assert_eq!(
+            e.message().contains("revoking at Google failed"),
+            google_fails
+        );
+        let want: &[&str] = if google_fails {
+            &[]
+        } else {
+            &["1//test-refresh-token"]
+        };
+        assert_eq!(g.state.borrow().revoked, want);
+    }
+}
+
+/// As above, with another sign-in stored while Google is told of the first: the
+/// delete finds that one, and it is revoked too before the lock is the error.
+#[test]
+fn a_logout_without_the_lock_revokes_what_was_stored_meanwhile() {
+    let dir = temp_dir();
+    let (mut ctx, vault) = signed_in(&dir);
+    let path = dir.join("refresh.lock");
+    let at = || pk_cli_auth::refresh_lock::RefreshLock::at(&path);
+    ctx.lock = at().wait_at_most(std::time::Duration::from_millis(50));
+    let first = std::cell::Cell::new(true);
+    let t = Meanwhile {
+        google: FakeGoogle::new(),
+        during: |_: &_| {
+            if first.replace(false) {
+                vault.write(SIGNIN, &other_signin()).unwrap();
+            }
+        },
+    };
+    let args = LogoutArgs {
+        keep_grant: false,
+        forget: false,
+    };
+    let e = at()
+        .hold(|| Ok(auth::logout_doc(&ctx, &args, &t)))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 5, "{e}");
+    assert!(!vault.contains(SIGNIN).unwrap());
+    assert_eq!(
+        t.google.state.borrow().revoked,
+        ["1//test-refresh-token", "1//test-refresh-token-other"]
+    );
+}
+
+/// Google, with the address that revokes out of reach.
+struct RevokeFails<'a>(&'a FakeGoogle);
+
+impl pk_cli_core::transport::Transport for RevokeFails<'_> {
+    async fn send(
+        &self,
+        request: pk_cli_core::transport::HttpRequest,
+    ) -> Result<pk_cli_core::transport::HttpResponse, CliError> {
+        if request.url.ends_with("/revoke") {
+            return Err(CliError::Upstream("could not reach Google".into()));
+        }
+        self.0.send(request).await
+    }
+}
+
+fn other_channel(g: &FakeGoogle) {
+    g.state.borrow_mut().channel["id"] = "UCtestchannel00000000002".into();
+}
+
+/// A sign-in stored while a command runs is used only when it is for the
+/// channel the command started for.
+#[test]
+fn a_renewal_takes_no_other_channels_sign_in() {
+    for same in [true, false] {
+        let dir = temp_dir();
+        let (ctx, vault) = signed_in(&dir);
+        let g = FakeGoogle::new();
+        let s = ctx.session(&g).unwrap();
+        vault.write(SIGNIN, &other_signin()).unwrap();
+        if !same {
+            other_channel(&g);
+        }
+        // Google refuses the first token, so the stored one is read again.
+        let renewed = s.renew(Some("another token"));
+        if same {
+            renewed.unwrap();
+            assert_eq!(
+                s.tokens().refresh_token.as_deref(),
+                Some("1//test-refresh-token-other")
+            );
+        } else {
+            let e = renewed.unwrap_err();
+            assert_eq!(e.exit_code(), 3);
+            assert_eq!(e.to_json()["error"]["reason"], "account_mismatch");
+            assert_eq!(
+                s.tokens().refresh_token.as_deref(),
+                Some("1//test-refresh-token")
+            );
+        }
+    }
+}
+
+/// The sign-in acts as another channel than the config says and the person
+/// was shown: nothing public is sent.
+#[test]
+fn a_post_and_a_reply_are_not_sent_as_another_channel() {
+    let dir = temp_dir();
+    let (ctx, _) = signed_in(&dir);
+    let file = video_file(&dir, "clip.mp4", 1000);
+    let g = FakeGoogle::new();
+    other_channel(&g);
+    let reply = reply_args(&["vid00000001", "comment1", "Thanks"]);
+    for e in [
+        posts::create_doc(&ctx, &create_args(&file), &g).unwrap_err(),
+        comments::reply_doc(&ctx, &reply, &g).unwrap_err(),
+    ] {
+        assert_eq!(e.exit_code(), 3, "{e}");
+        assert_eq!(e.to_json()["error"]["reason"], "account_mismatch");
+    }
+    assert_eq!(g.state.borrow().opened, 0);
+    assert_eq!(g.count("GET", "/channels"), 2);
+    assert_eq!(g.calls(), 2);
+}
+
+/// `--forget` says whose sign-in keeps the client: a renamed profile's by the
+/// name it has now, and one no profile has by its storage name.
+#[test]
+fn the_kept_client_is_explained_by_the_names_of_now() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let stored = ctx
+        .update_config(|c| {
+            c.profiles.add(profile("home"));
+            c.profiles.stored(&profile("home"))
+        })
+        .unwrap();
+    let home = stored.storage().to_string();
+    for n in [&format!("{home}/signin"), "gone/signin"] {
+        vault.write(n, &Secret::new("kept")).unwrap();
+    }
+    ctx.update_config(|c| c.profiles.rename(&profile("home"), &profile("brand")))
+        .unwrap();
+    let args = LogoutArgs {
+        keep_grant: true,
+        forget: true,
+    };
+    let doc = auth::logout_doc(&ctx, &args, &FakeGoogle::new()).unwrap();
+    let why = doc["client_kept"].as_str().unwrap();
+    assert!(why.contains("brand") && why.contains("gone"), "{why}");
+    assert!(!why.contains(&home), "{why}");
+    assert_eq!(doc["client_removed"], false);
+}
+
+/// A context whose config was lost and made anew after `file` was posted: the
+/// same channel signed in again, under a storage name of its own. Returns
+/// where the upload ledger is kept.
+fn lost_config(dir: &std::path::Path, file: &std::path::Path) -> (Ctx, String) {
+    let (mut ctx, vault) = signed_in(dir);
+    posts::create_doc(&ctx, &create_args(file), &FakeGoogle::new()).unwrap();
+    let channel = ctx.channel().unwrap();
+    let signin = vault.read(SIGNIN).unwrap().unwrap();
+    ctx.update_config(|c| {
+        c.profiles.remove(&profile("work"));
+        Ok(c.profiles.add(profile("work")))
+    })
+    .unwrap();
+    require_work(&mut ctx);
+    vault
+        .write(&ctx.profile().unwrap().signin, &signin)
+        .unwrap();
+    ctx.set_channel(Some(channel)).unwrap();
+    (ctx, "work".into())
+}
+
+/// The README's "A lost config": a video posted before is refused, `posts
+/// uploads` still lists it, and `posts recover` takes the ledger over beside
+/// what was posted since.
+#[test]
+fn a_lost_configs_ledger_refuses_a_repeat_and_is_recovered() {
+    let dir = temp_dir();
+    let file = video_file(&dir, "clip.mp4", 1000);
+    let (ctx, earlier) = lost_config(&dir, &file);
     let sha = ledger::sha256_file(&file).unwrap();
-    let entry = ledger::load(vault.as_ref(), "own/upload/", &sha)
+    let g = FakeGoogle::new();
+    let e = posts::create_doc(&ctx, &create_args(&file), &g).unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    assert_eq!(e.to_json()["error"]["reason"], "already_posted");
+    assert!(
+        e.message().contains("already posted as https://") && e.message().contains("`work`"),
+        "{e}"
+    );
+    let remedy = e.remedy().unwrap();
+    assert!(
+        remedy.contains(&format!("posts recover {earlier}")) && remedy.contains("--again"),
+        "{remedy}"
+    );
+    assert_eq!(g.state.borrow().opened, 0);
+
+    // What a scheduler reads after a refusal.
+    let doc = posts::uploads_doc(&ctx).unwrap();
+    let listed = &doc["items"][0];
+    assert_eq!(listed["sha256"], sha.as_str());
+    assert_eq!(listed["storage_name"], earlier.as_str());
+    assert_eq!(listed["ownerless"], true);
+    assert_eq!(listed["channel_id"], CHANNEL);
+    let id = listed["video_id"].as_str().unwrap().to_string();
+
+    // Posted since the loss.
+    let since = video_file(&dir, "since.mp4", 2000);
+    posts::create_doc(&ctx, &create_args(&since), &g).unwrap();
+    let doc = posts::recover_doc(&ctx, &earlier, false).unwrap();
+    assert_eq!(
+        (&doc["profile"], &doc["added"]),
+        (&"work".into(), &1.into())
+    );
+    assert_eq!(
+        posts::recover_doc(&ctx, &earlier, false).unwrap()["added"],
+        0
+    );
+    let doc = posts::uploads_doc(&ctx).unwrap();
+    let items = doc["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i.get("storage_name").is_none()));
+    assert!(items.iter().any(|i| i["video_id"] == id.as_str()));
+
+    // Without the earlier ledger, the profile's own refuses both.
+    ctx.vault
+        .delete(&format!("{earlier}/upload/{sha}"))
+        .unwrap();
+    for f in [&file, &since] {
+        let e = posts::create_doc(&ctx, &create_args(f), &g).unwrap_err();
+        assert_eq!(e.to_json()["error"]["reason"], "already_posted");
+        assert!(!e.to_string().contains("recover"), "{e}");
+    }
+    assert_eq!(g.state.borrow().opened, 1);
+    assert_eq!(
+        posts::recover_doc(&ctx, &earlier, false)
+            .unwrap_err()
+            .exit_code(),
+        4
+    );
+    // A ledger another profile has is not taken.
+    let own = ctx.profile().unwrap().stored.storage().to_string();
+    assert_eq!(
+        posts::recover_doc(&ctx, &own, false)
+            .unwrap_err()
+            .exit_code(),
+        2
+    );
+}
+
+/// The README's "A lost config" for the profile that had adopted the sign-in
+/// from before profiles: `adopt` gives it its ledger back. With `work` added
+/// instead, `posts recover upload` does.
+#[test]
+fn a_lost_config_gives_the_adopted_ledger_back() {
+    for adopt in [true, false] {
+        let dir = temp_dir();
+        let file = video_file(&dir, "clip.mp4", 1000);
+        let (mut ctx, vault) = signed_in(&dir);
+        let channel = ctx.channel().unwrap();
+        let signin = vault.read(SIGNIN).unwrap().unwrap();
+        let make = |ctx: &mut Ctx, adopt: bool| {
+            ctx.update_config(|c| {
+                c.profiles.remove(&profile("work"));
+                if adopt {
+                    c.profiles.adopt_legacy(profile("work"), yvault::SIGNIN)?;
+                } else {
+                    c.profiles.add(profile("work"));
+                }
+                Ok(())
+            })
+            .unwrap();
+            require_work(ctx);
+            let entry = &ctx.profile().unwrap().signin;
+            vault.write(entry, &signin).unwrap();
+            ctx.set_channel(Some(channel.clone())).unwrap();
+        };
+        let g = FakeGoogle::new();
+        make(&mut ctx, true);
+        posts::create_doc(&ctx, &create_args(&file), &g).unwrap();
+        make(&mut ctx, adopt);
+        let e = posts::create_doc(&ctx, &create_args(&file), &g).unwrap_err();
+        assert_eq!(e.to_json()["error"]["reason"], "already_posted");
+        assert_eq!(
+            e.to_string().contains("posts recover upload"),
+            !adopt,
+            "{e}"
+        );
+        if !adopt {
+            assert_eq!(
+                posts::recover_doc(&ctx, "upload", false).unwrap()["added"],
+                1
+            );
+        }
+    }
+}
+
+/// With nobody to ask, `posts create` reads no key on its way to exit 6.
+#[test]
+fn a_post_that_cannot_be_confirmed_reads_no_key() {
+    for refused in refusals() {
+        let dir = temp_dir();
+        let (mut ctx, memory) = signed_in(&dir);
+        let file = video_file(&dir, "clip.mp4", 1000);
+        let sha = ledger::sha256_file(&file).unwrap();
+        memory
+            .write(&format!("{UPLOADS_PREFIX}{sha}"), &Secret::new("{}"))
+            .unwrap();
+        let code = refused.exit_code();
+        ctx.vault = sealed(&dir, &memory, Refusing(refused)).1;
+        let mut args = create_args(&file);
+        let g = FakeGoogle::new();
+        let e = posts::create_doc(&ctx, &args, &g).unwrap_err();
+        assert_eq!(e.exit_code(), code, "{e}");
+        args.force = false;
+        let e = posts::create_doc(&ctx, &args, &g).unwrap_err();
+        assert_eq!(e.exit_code(), 6, "{e}");
+        assert_eq!(g.calls(), 0);
+    }
+}
+
+/// An entry of `file`, as a ledger keeps it.
+fn entry(file: &std::path::Path, channel: Option<&str>, video: Option<&str>) -> ledger::Entry {
+    ledger::Entry {
+        sha256: ledger::sha256_file(file).unwrap(),
+        size: 1000,
+        title: "Test upload".into(),
+        channel: channel.map(str::to_string),
+        details: None,
+        session: (video.is_none()).then(|| "https://example.com/session".into()),
+        video_id: video.map(str::to_string),
+        started_at: "2026-12-09T20:00:00Z".into(),
+        finished_at: video.map(|_| "2026-12-09T20:01:00Z".into()),
+    }
+}
+
+/// `posts recover` takes only what is this channel's: never another's, nor,
+/// without the flag, what names none, and with it no open upload of those.
+#[test]
+fn recovering_a_ledger_takes_only_this_channels_entries() {
+    const OTHER: &str = "UCtestchannel00000000002";
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let v = vault.as_ref();
+    let file = |n: usize| video_file(&dir, &format!("clip{n}.mp4"), 1000 + n);
+    let files: Vec<_> = (0..7).map(file).collect();
+    let load = |n: usize| {
+        let sha = ledger::sha256_file(&files[n]).unwrap();
+        ledger::load(v, UPLOADS_PREFIX, &sha)
+    };
+    let lost = "lost/upload/";
+    for (n, channel, video) in [
+        (0, Some(CHANNEL), Some("vid00000010")),
+        (1, Some(CHANNEL), None),
+        (2, Some(OTHER), Some("vid00000012")),
+        (3, Some(OTHER), None),
+        (4, None, Some("vid00000014")),
+        (5, None, None),
+        (6, Some(CHANNEL), Some("vid00000016")),
+    ] {
+        ledger::save(v, lost, &entry(&files[n], channel, video)).unwrap();
+    }
+    // The profile's own: one begun that the other says was posted, and one
+    // that does not read.
+    ledger::save(v, UPLOADS_PREFIX, &entry(&files[0], Some(CHANNEL), None)).unwrap();
+    let damaged = ledger::sha256_file(&files[6]).unwrap();
+    let damaged = format!("{UPLOADS_PREFIX}{damaged}");
+    vault.write(&damaged, &Secret::new("{nope")).unwrap();
+
+    let doc = posts::recover_doc(&ctx, "lost", false).unwrap();
+    let counts = |doc: &Value| {
+        ["added", "other_channel", "no_channel", "own_unreadable"].map(|k| doc[k].as_u64().unwrap())
+    };
+    assert_eq!(counts(&doc), [2, 2, 2, 1]);
+    assert_eq!(
+        load(0).unwrap().unwrap().video_id.as_deref(),
+        Some("vid00000010")
+    );
+    assert!(load(1).unwrap().unwrap().session.is_some());
+    for n in 2..6 {
+        assert!(load(n).unwrap().is_none(), "{n}");
+    }
+    assert!(load(6).is_err());
+    let e = posts::create_doc(&ctx, &create_args(&files[0]), &FakeGoogle::new()).unwrap_err();
+    assert_eq!(e.to_json()["error"]["reason"], "already_posted");
+
+    let doc = posts::recover_doc(&ctx, "lost", true).unwrap();
+    assert_eq!(counts(&doc), [2, 2, 0, 1]);
+    assert!(load(4).unwrap().unwrap().video_id.is_some());
+    assert!(load(5).unwrap().unwrap().session.is_none());
+
+    // As the warning says: the damaged one forgotten, the other is taken.
+    vault.delete(&damaged).unwrap();
+    assert_eq!(
+        counts(&posts::recover_doc(&ctx, "lost", true).unwrap())[0],
+        1
+    );
+    assert!(load(6).unwrap().unwrap().video_id.is_some());
+
+    // A channel there is none of: nothing says whose the entries are.
+    ctx.set_channel(None).unwrap();
+    let e = posts::recover_doc(&ctx, "lost", true).unwrap_err();
+    assert_eq!(e.exit_code(), 3);
+}
+
+/// An upload left open on one channel is not finished as another, after the
+/// profile was signed in again as that one.
+#[test]
+fn an_open_upload_of_another_channel_is_not_resumed() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let file = video_file(&dir, "clip.mp4", 1000);
+    let open = entry(&file, Some("UCtestchannel00000000002"), None);
+    ledger::save(vault.as_ref(), UPLOADS_PREFIX, &open).unwrap();
+    let g = FakeGoogle::new();
+    for again in [false, true] {
+        let mut args = create_args(&file);
+        args.again = again;
+        let e = posts::create_doc(&ctx, &args, &g).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert_eq!(e.to_json()["error"]["reason"], "upload_unfinished");
+        assert!(e.remedy().unwrap().contains("posts forget"), "{e}");
+    }
+    assert_eq!(g.calls(), 0);
+}
+
+/// Another command changes the file's record while this one asks.
+#[test]
+fn a_record_changed_while_the_question_stands_stops_the_upload() {
+    let posted = |file: &std::path::Path| entry(file, Some(CHANNEL), Some("vid00000010"));
+    for (before, after, reason) in [
+        (false, true, Some("already_posted")),
+        (true, false, None),
+        (true, true, Some("already_posted")),
+    ] {
+        let dir = temp_dir();
+        let (mut ctx, vault) = signed_in(&dir);
+        let file = video_file(&dir, "clip.mp4", 1000);
+        let mut args = create_args(&file);
+        let g = FakeGoogle::new();
+        if before {
+            // This profile's own try, stopped by the network.
+            g.state.borrow_mut().unreachable = true;
+            posts::create_doc(&ctx, &args, &g).unwrap_err();
+            g.state.borrow_mut().unreachable = false;
+        }
+        let opened = g.state.borrow().opened;
+        let sha = ledger::sha256_file(&file).unwrap();
+        let done = after.then(|| posted(&file));
+        let name = format!("{UPLOADS_PREFIX}{sha}");
+        ctx.vault = std::sync::Arc::new(Changing {
+            inner: vault.clone(),
+            entry: name.clone(),
+            change: std::sync::Mutex::new(Some(Box::new(move |v| match done {
+                Some(e) => ledger::save(v, UPLOADS_PREFIX, &e).unwrap(),
+                None => drop(v.delete(&name).unwrap()),
+            }))),
+        });
+        args.force = true;
+        let e = posts::create_doc(&ctx, &args, &g).unwrap_err();
+        assert_eq!(e.to_json()["error"]["reason"].as_str(), reason, "{e}");
+        assert_eq!(e.message().contains("changed while"), reason.is_none());
+        assert_eq!(g.state.borrow().opened, opened);
+    }
+}
+
+/// A first try that fails has said on stderr only that another ledger may
+/// hold the file. The one that resumes it says so in its document.
+#[test]
+fn a_resumed_upload_still_lists_what_an_ownerless_ledger_holds() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let file = video_file(&dir, "clip.mp4", 1000);
+    let lost = entry(&file, None, Some("vid00000010"));
+    ledger::save(vault.as_ref(), "lost/upload/", &lost).unwrap();
+    let g = FakeGoogle::new();
+    g.state.borrow_mut().unreachable = true;
+    posts::create_doc(&ctx, &create_args(&file), &g).unwrap_err();
+    g.state.borrow_mut().unreachable = false;
+    let doc = posts::create_doc(&ctx, &create_args(&file), &g).unwrap();
+    assert_eq!(doc["resumed"], true);
+    assert_eq!(
+        doc["ownerless_uploads"],
+        serde_json::json!([{ "storage_name": "lost", "video_id": "vid00000010" }])
+    );
+}
+
+/// An upload begun with `--again` beside a lost ledger that says the file was
+/// posted is finished by the same command without the flag.
+#[test]
+fn an_open_upload_is_resumed_beside_a_posted_one_in_a_lost_ledger() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let file = video_file(&dir, "clip.mp4", 1000);
+    let posted = entry(&file, Some(CHANNEL), Some("vid00000010"));
+    ledger::save(vault.as_ref(), "lost/upload/", &posted).unwrap();
+    let g = FakeGoogle::new();
+    let mut args = create_args(&file);
+    let e = posts::create_doc(&ctx, &args, &g).unwrap_err();
+    assert_eq!(e.to_json()["error"]["reason"], "already_posted");
+    args.again = true;
+    g.state.borrow_mut().unreachable = true;
+    posts::create_doc(&ctx, &args, &g).unwrap_err();
+    g.state.borrow_mut().unreachable = false;
+    args.again = false;
+    let doc = posts::create_doc(&ctx, &args, &g).unwrap();
+    assert_eq!(doc["resumed"], true);
+    assert_eq!(g.state.borrow().opened, 1);
+}
+
+/// Of two lost ledgers with the file, the one that says it was posted is
+/// listed, as it is the one `posts create` refuses with. Its row says where it
+/// is kept.
+#[test]
+fn a_posted_entry_is_listed_before_one_only_begun() {
+    let dir = temp_dir();
+    let (ctx, vault) = signed_in(&dir);
+    let file = video_file(&dir, "clip.mp4", 1000);
+    let own = video_file(&dir, "own.mp4", 2000);
+    let v = vault.as_ref();
+    ledger::save(v, UPLOADS_PREFIX, &entry(&own, Some(CHANNEL), None)).unwrap();
+    let doc = posts::uploads_doc(&ctx).unwrap();
+    let (rows, lost) = posts::upload_rows(&doc);
+    assert!(!lost && rows[0].get("storage_name").is_none());
+
+    ledger::save(v, "lost1/upload/", &entry(&file, Some(CHANNEL), None)).unwrap();
+    let posted = entry(&file, Some(CHANNEL), Some("vid00000010"));
+    ledger::save(v, "lost2/upload/", &posted).unwrap();
+    let doc = posts::uploads_doc(&ctx).unwrap();
+    let items = doc["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1]["storage_name"], "lost2");
+    assert_eq!(items[1]["video_id"], "vid00000010");
+    let (rows, lost) = posts::upload_rows(&doc);
+    assert!(lost);
+    assert_eq!(rows[0]["storage_name"], "");
+    assert_eq!(rows[1]["storage_name"], "lost2");
+}
+
+/// Only a record of this channel refuses; one of another channel, or one that
+/// names none, does not, and neither does anything with `--again`.
+#[test]
+fn a_lost_ledger_refuses_only_what_went_to_this_channel() {
+    let change = |ctx: &Ctx, sha: &str, change: fn(&mut ledger::Entry)| {
+        let v = ctx.vault.as_ref();
+        let mut e = ledger::load(v, UPLOADS_PREFIX, sha).unwrap().unwrap();
+        change(&mut e);
+        ledger::save(v, UPLOADS_PREFIX, &e).unwrap();
+    };
+    type Case = (fn(&mut ledger::Entry), bool, bool, Option<&'static str>);
+    let cases: [Case; 5] = [
+        (|_| {}, false, true, Some("already_posted")),
+        (|_| {}, true, false, None),
+        (|e| e.channel = None, false, false, None),
+        (
+            |e| e.channel = Some("UCtestchannel00000000002".into()),
+            false,
+            false,
+            None,
+        ),
+        // Begun and not finished: refused, but it is not known as posted.
+        (
+            |e| {
+                e.video_id = None;
+                e.session = Some("https://example.com/session".into());
+            },
+            false,
+            true,
+            Some("upload_unfinished"),
+        ),
+    ];
+    for (edit, again, refused, reason) in cases {
+        let dir = temp_dir();
+        let file = video_file(&dir, "clip.mp4", 1000);
+        let (ctx, _) = lost_config(&dir, &file);
+        change(&ctx, &ledger::sha256_file(&file).unwrap(), edit);
+        // Listed only as this channel's own.
+        let doc = posts::uploads_doc(&ctx).unwrap();
+        let listed = doc["items"].as_array().unwrap().len();
+        assert_eq!(listed, usize::from(refused || again));
+        let mut args = create_args(&file);
+        args.again = again;
+        let g = FakeGoogle::new();
+        let unnamed = ledger::load(
+            ctx.vault.as_ref(),
+            UPLOADS_PREFIX,
+            &ledger::sha256_file(&file).unwrap(),
+        )
         .unwrap()
         .unwrap();
-    assert!(entry.video_id.is_some() && entry.session.is_none());
-    assert!(ledger::load(vault.as_ref(), UPLOADS_PREFIX, &sha)
-        .unwrap()
-        .is_none());
+        // With nobody to ask it ends there, before the vault is read.
+        args.force = false;
+        let e = posts::create_doc(&ctx, &args, &g).unwrap_err();
+        assert_eq!(e.exit_code(), 6, "{e}");
+        args.force = true;
+        match posts::create_doc(&ctx, &args, &g) {
+            Ok(doc) => {
+                assert!(!refused);
+                let said = match unnamed.channel {
+                    None => serde_json::json!([
+                        { "storage_name": "work", "video_id": unnamed.video_id }
+                    ]),
+                    Some(_) => serde_json::json!([]),
+                };
+                assert_eq!(doc["ownerless_uploads"], said);
+            }
+            Err(e) => {
+                assert!(refused, "{e}");
+                assert_eq!(e.to_json()["error"]["reason"].as_str(), reason);
+            }
+        }
+        assert_eq!(g.state.borrow().opened, usize::from(!refused));
+    }
 }
 
 #[test]

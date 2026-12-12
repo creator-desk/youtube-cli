@@ -1,25 +1,29 @@
-//! `youtube profiles list|add|rename|remove|adopt`: the profiles (one
+//! `youtube profiles list|add|rename|remove|adopt|leftovers`: the profiles (one
 //! channel each) this install keeps. They take no `--profile`: they manage
 //! profiles. The command itself is cli-common's; [`Host`] says where youtube
 //! keeps a profile's things.
 //!
-//! A profile's sign-in and upload ledger are vault entries under its name
-//! (`<profile>/signin`, `<profile>/upload/…`), and its channel is in its
-//! config settings. The profile that adopted the sign-in kept before
-//! profiles existed (`profiles adopt <NAME>`) keeps using that sign-in where
-//! it was: the vault entry [`vault::SIGNIN`], the ledger under
-//! [`vault::UPLOAD_PREFIX`], and the config's top-level `channel` until its
-//! next `auth login`. Nothing is moved, so no Keychain dialog appears.
+//! A profile's sign-in and upload ledger are vault entries under its storage
+//! name (`<storage name>/signin`, `<storage name>/upload/…`), and its channel
+//! is in its config settings. A rename moves none of them. The profile that
+//! adopted the sign-in kept before profiles existed (`profiles adopt <NAME>`)
+//! keeps using that sign-in where it was: the vault entry [`vault::SIGNIN`],
+//! the ledger under [`vault::UPLOAD_PREFIX`], and the config's top-level
+//! `channel` until its next `auth login`. Nothing is moved, so no Keychain
+//! dialog appears.
 
+use pk_cli_auth::profile::Slot;
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_config::profile::command::{Change, ProfileHost, ProfilesCommand};
-use pk_cli_config::profile::{ProfileName, Profiles};
+use pk_cli_auth::vault::{ProfileRemoval, KEY_UNUSABLE};
+use pk_cli_config::profile::command::{Change, DropEntry, ProfileHost, ProfilesCommand};
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{DefaultHelp, Profiles, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, CommonArgs};
 
-use super::BIN;
+use super::{ProfileUse, BIN};
 use crate::config::Config;
-use crate::vault::{self, ProfileMove, Vault};
+use crate::vault::{self, Vault};
 
 /// What the `profiles` command needs of this CLI.
 pub struct Host<'a> {
@@ -59,7 +63,8 @@ impl Host<'_> {
         let mut others = self.vault.count()?;
         others -= usize::from(self.vault.contains(vault::CLIENT_SECRET)?).min(others);
         for n in profiles.names() {
-            others -= usize::from(self.vault.contains(&format!("{n}/signin"))?).min(others);
+            let signin = ProfileUse::of(&profiles, n.clone())?.signin;
+            others -= usize::from(self.vault.contains(&signin)?).min(others);
         }
         Ok(match others {
             0 => Earlier::None,
@@ -77,7 +82,17 @@ impl Host<'_> {
         }
         let what = match self.earlier()? {
             Earlier::SignIn => "a sign-in and its upload ledger",
-            Earlier::Ledger => "an upload ledger",
+            // Entries while there is no profile at all: their files do not say
+            // whether they are from before profiles or of a lost config.
+            Earlier::Ledger => {
+                return Ok(Some(format!(
+                    "note: the vault holds entries no profile of this config has. After a config \
+                     was lost, `{BIN} profiles leftovers` lists them, and `{BIN} --profile <NAME> \
+                     posts recover <STORAGE_NAME>` takes over the upload ledger that refuses a \
+                     video posted before (README, \"A lost config\"). An upload ledger from before \
+                     profiles is kept by `{BIN} profiles adopt <NAME>`, with a name not yet used"
+                )))
+            }
             // `Unknown`: an entry's file does not say whose it is, so a
             // ledger beside a profile's may be that profile's own, and a
             // note must not read the Keychain to find out.
@@ -90,9 +105,9 @@ impl Host<'_> {
         )))
     }
 
-    /// Say so when the vault holds files that do not decrypt: a rename or
-    /// removal cannot tell whose they are, so it leaves them.
-    fn unreadable(&self, m: ProfileMove) {
+    /// Say so when the vault holds files that do not decrypt: a removal cannot
+    /// tell whose they are, so it leaves them.
+    fn unreadable(&self, m: ProfileRemoval) {
         if m.unreadable > 0 {
             (self.note)(&format!(
                 "note: the vault holds {} file(s) that do not decrypt, left as they are; they \
@@ -105,6 +120,8 @@ impl Host<'_> {
 }
 
 impl ProfileHost for Host<'_> {
+    type Help = DefaultHelp;
+
     fn bin(&self) -> &str {
         BIN
     }
@@ -126,44 +143,85 @@ impl ProfileHost for Host<'_> {
         crate::config::update(self.store, |cfg| change(&mut cfg.profiles))
     }
 
-    fn rename_data(&self, from: &ProfileName, to: &ProfileName) -> Result<(), CliError> {
-        // youtube keeps no browser profile: its sign-in opens the person's
-        // own browser. The adopted sign-in has no entries under its name and
-        // stays where it is (its settings, which point at it, move with the
-        // name), so nothing in the vault is touched and its key is not read.
-        if self.config()?.profiles.legacy_credential(from).is_some() {
-            return Ok(());
+    /// youtube keeps no browser profile: its sign-in opens the person's own
+    /// browser.
+    fn remove_data(&self, gone: &StoredProfile, drop_entry: DropEntry<'_>) -> Result<(), CliError> {
+        let lost = std::cell::RefCell::new(None);
+        let delete = || {
+            let removed = match self.vault.names() {
+                Ok(names) => {
+                    let removed = self.vault.remove_owned(gone)?;
+                    if gone.legacy_credential().is_some() {
+                        // The ledger of the adopted sign-in, from before
+                        // profiles.
+                        for n in names {
+                            if n.starts_with(vault::UPLOAD_PREFIX) {
+                                self.vault.delete(&n)?;
+                            }
+                        }
+                    }
+                    removed
+                }
+                // With the key lost no file says whose ledger it is, and that
+                // must not keep the profile. Its sign-in goes by its name.
+                Err(e) if e.reason() == Some(KEY_UNUSABLE) => {
+                    let signin = match Slot::for_profile(gone, "signin") {
+                        Slot::Keychain(entry) => entry,
+                        Slot::Vault(entry) => entry.own()?.to_string(),
+                    };
+                    let had = self.vault.delete(&signin)?;
+                    lost.replace(Some(e.message().to_string()));
+                    ProfileRemoval {
+                        removed: usize::from(had),
+                        unreadable: 0,
+                    }
+                }
+                // The key was not given (denied, not answered, not reached):
+                // the same command can do it all later.
+                Err(e) => return Err(e),
+            };
+            if gone.legacy_credential().is_some() {
+                // The channel recorded for the adopted sign-in.
+                crate::config::update_dropping_copy(self.store, |cfg| {
+                    cfg.channel = None;
+                    Ok((true, ()))
+                })?;
+            }
+            Ok(removed)
+        };
+        let removed = self.lock.forget_then(delete, drop_entry)?;
+        self.unreadable(removed);
+        if let Some(why) = lost.take() {
+            // `leftovers` lists no ledger from before profiles.
+            let later = match gone.legacy_credential() {
+                Some(_) => format!(
+                    "it is the one from before profiles: once the key reads again, `{BIN} \
+                     profiles adopt <NAME>` and then `{BIN} profiles remove <NAME>` delete it"
+                ),
+                None => format!("`{BIN} profiles leftovers` lists it once the key reads again"),
+            };
+            (self.note)(&format!(
+                "note: the profile and its sign-in are removed. Its upload ledger could not be \
+                 told from the vault's other files and was left in {} ({why}); {later}",
+                self.vault.place()
+            ));
         }
-        // `hold`, not `forget`: `forget` runs its closure twice when a renewal
-        // holds the lock, and the second move would meet the tokens that
-        // renewal stored. This waits for it, then moves them once.
-        let moved = self
-            .lock
-            .hold(|| self.vault.rename_profile(from.as_str(), to.as_str()))?;
-        self.unreadable(moved);
         Ok(())
     }
 
-    fn remove_data(&self, name: &ProfileName, legacy: Option<&str>) -> Result<(), CliError> {
-        let removed = self
-            .lock
-            .forget(|| self.vault.remove_profile(name.as_str()))?;
-        self.unreadable(removed);
-        if let Some(entry) = legacy {
-            // The adopted sign-in, its ledger and the channel recorded for it
-            // before profiles.
-            self.lock.forget(|| self.vault.delete(entry))?;
-            for n in self.vault.names()? {
-                if n.starts_with(vault::UPLOAD_PREFIX) {
-                    self.vault.delete(&n)?;
-                }
-            }
-            crate::config::update_dropping_copy(self.store, |cfg| {
-                cfg.channel = None;
-                Ok((true, ()))
-            })?;
-        }
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        self.vault.leftovers(args, found)
+    }
+
+    fn remove_leftover(&self, left: &Leftover) -> Result<(), CliError> {
+        self.unreadable(self.lock.forget(|| self.vault.remove_leftover(left))?);
         Ok(())
+    }
+
+    /// `client/secret` and the earlier `upload/` ledger are kept outside any
+    /// profile.
+    fn reserved_names(&self) -> &[&str] {
+        vault::RESERVED_PROFILES
     }
 
     /// The sign-in kept before profiles: the vault entry [`vault::SIGNIN`],
@@ -186,25 +244,8 @@ impl ProfileHost for Host<'_> {
     }
 }
 
-/// Refuse a new profile name that would share a vault prefix with what is
-/// kept outside any profile (`client/secret`, the earlier `upload/` ledger).
-pub fn check_names(cmd: &ProfilesCommand) -> Result<(), CliError> {
-    let new = match cmd {
-        ProfilesCommand::Add { name } | ProfilesCommand::Adopt { name } => name,
-        ProfilesCommand::Rename { to, .. } => to,
-        ProfilesCommand::List | ProfilesCommand::Remove { .. } => return Ok(()),
-    };
-    if vault::RESERVED_PROFILES.contains(&new.as_str()) {
-        return Err(CliError::Usage(format!(
-            "`{new}` is kept for youtube's own vault entries; choose another profile name"
-        )));
-    }
-    Ok(())
-}
-
 /// Run a `profiles` command.
 pub fn run(cmd: &ProfilesCommand, host: &Host<'_>, common: &CommonArgs) -> Result<(), CliError> {
-    check_names(cmd)?;
     // Looked for first, while any entries are still known to be the earlier
     // ones; said once the profile is there.
     let note = match cmd {
@@ -222,6 +263,7 @@ pub fn run(cmd: &ProfilesCommand, host: &Host<'_>, common: &CommonArgs) -> Resul
 mod tests {
     use super::*;
     use crate::vault::MemoryVault;
+    use pk_cli_config::profile::ProfileName;
     use pk_cli_secrets::Secret;
 
     fn name(s: &str) -> ProfileName {
@@ -262,6 +304,31 @@ mod tests {
         v.write(n, &Secret::new(format!("value of {n}"))).unwrap();
     }
 
+    fn load(f: &Fixture) -> Config {
+        f.store.load().unwrap()
+    }
+
+    /// Where the profile `n` keeps its things.
+    fn prof(f: &Fixture, n: &str) -> ProfileUse {
+        ProfileUse::of(&load(f).profiles, name(n)).unwrap()
+    }
+
+    fn rename(f: &Fixture, from: &str, to: &str) -> Result<(), CliError> {
+        let cmd = ProfilesCommand::Rename {
+            from: from.into(),
+            to: to.into(),
+        };
+        run(&cmd, &host(f), &quiet())
+    }
+
+    fn remove(f: &Fixture, n: &str) -> Result<(), CliError> {
+        let cmd = ProfilesCommand::Remove {
+            name: n.into(),
+            force: true,
+        };
+        run(&cmd, &host(f), &quiet())
+    }
+
     fn has(v: &MemoryVault, n: &str) -> bool {
         v.contains(n).unwrap()
     }
@@ -279,75 +346,315 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rename_moves_the_profiles_entries_and_nothing_else() {
+    const EARLIER: [&str; 6] = [
+        "home/signin",
+        "home/upload/aa",
+        "old/signin",
+        vault::SIGNIN,
+        "upload/bb",
+        vault::CLIENT_SECRET,
+    ];
+
+    /// A config as `json`, with the entries [`EARLIER`].
+    fn written(json: &str) -> Fixture {
         let f = fixture();
-        for n in [
-            "home/signin",
-            "home/upload/aa",
-            "work/signin",
-            vault::SIGNIN,
-            "upload/bb",
-            vault::CLIENT_SECRET,
-        ] {
+        std::fs::write(f.store.path().unwrap(), json).unwrap();
+        for n in EARLIER {
             put(&f.vault, n);
         }
-        host(&f).rename_data(&name("home"), &name("own")).unwrap();
-        assert!(has(&f.vault, "own/signin") && has(&f.vault, "own/upload/aa"));
-        assert!(!has(&f.vault, "home/signin") && !has(&f.vault, "home/upload/aa"));
-        for n in [
-            "work/signin",
-            vault::SIGNIN,
-            "upload/bb",
-            vault::CLIENT_SECRET,
-        ] {
-            assert!(has(&f.vault, n), "{n}");
-        }
+        f
+    }
+
+    #[test]
+    fn a_rename_moves_nothing() {
+        let f = written(r#"{"profiles": {"home": {}, "old": {}}}"#);
+        rename(&f, "home", "own").unwrap();
+        assert_eq!(prof(&f, "own").signin, "home/signin");
+        assert_eq!(prof(&f, "own").uploads, "home/upload/");
+        let mut kept = EARLIER;
+        kept.sort();
+        assert_eq!(f.vault.names().unwrap(), kept);
+
+        // A new profile under the earlier name has none of it.
+        let add = ProfilesCommand::Add {
+            name: "home".into(),
+        };
+        run(&add, &host(&f), &quiet()).unwrap();
+        let home = prof(&f, "home");
+        assert!(!has(&f.vault, &home.signin) && home.uploads != "home/upload/");
+        let storage = home.stored.storage().as_str();
+        assert_eq!(home.signin, format!("{storage}/signin"));
+        assert_eq!(home.uploads, format!("{storage}/upload/"));
+        // A taken name is refused, and changes nothing.
+        assert_eq!(rename(&f, "home", "old").unwrap_err().exit_code(), 2);
+        assert_eq!(prof(&f, "home"), home);
+    }
+
+    /// What 0.1 and the first builds with profiles wrote: the same entries,
+    /// also after a rename, and the channel recorded for each.
+    #[test]
+    fn what_earlier_versions_wrote_keeps_working() {
+        let f = written(include_str!("../../tests/fixtures/upgrade/config-0.1.json"));
+        let adopt = ProfilesCommand::Adopt {
+            name: "work".into(),
+        };
+        run(&adopt, &host(&f), &quiet()).unwrap();
+        let check = |f: &Fixture, n: &str, signin: &str, uploads: &str, channel: &str| {
+            let p = prof(f, n);
+            assert_eq!((p.signin.as_str(), p.uploads.as_str()), (signin, uploads));
+            let recorded = load(f).channel_of(&name(n)).unwrap().unwrap();
+            assert_eq!(recorded.title, channel);
+        };
+        check(&f, "work", "signin", "upload/", "Earlier Channel");
+        rename(&f, "work", "studio").unwrap();
+        check(&f, "studio", "signin", "upload/", "Earlier Channel");
+
+        let f = written(include_str!(
+            "../../tests/fixtures/upgrade/config-profiles.json"
+        ));
+        let home = ("home/signin", "home/upload/", "Home Channel");
+        check(&f, "work", "signin", "upload/", "Earlier Channel");
+        check(&f, "home", home.0, home.1, home.2);
+        rename(&f, "work", "studio").unwrap();
+        rename(&f, "home", "own").unwrap();
+        check(&f, "studio", "signin", "upload/", "Earlier Channel");
+        check(&f, "own", home.0, home.1, home.2);
+        let mut kept = EARLIER;
+        kept.sort();
+        assert_eq!(f.vault.names().unwrap(), kept);
     }
 
     #[test]
     fn remove_takes_the_profiles_entries_and_for_the_adopted_one_the_earlier() {
-        let f = fixture();
-        for n in [
-            "home/signin",
-            "home/upload/aa",
-            "work/signin",
-            vault::SIGNIN,
-            "upload/bb",
-            vault::CLIENT_SECRET,
-        ] {
-            put(&f.vault, n);
-        }
-        let cfg = Config {
-            channel: Some(crate::config::Channel::default()),
-            ..Config::default()
-        };
-        f.store.save(&cfg).unwrap();
+        let f = written(
+            r#"{"channel": {"id": "a", "title": "a", "uploads": "a", "scopes": []}, "profiles": {
+                "home": {}, "old": {}, "work": {"legacy_credential": "signin"}}}"#,
+        );
         let copy = f.store.path().unwrap().with_extension("json.pre-profiles");
         std::fs::write(&copy, "{}").unwrap();
-        host(&f).remove_data(&name("home"), None).unwrap();
+        rename(&f, "home", "own").unwrap();
+        remove(&f, "own").unwrap();
         assert!(copy.exists());
         assert!(!has(&f.vault, "home/signin") && !has(&f.vault, "home/upload/aa"));
         assert!(has(&f.vault, vault::SIGNIN) && has(&f.vault, "upload/bb"));
-        assert!(f.store.load::<Config>().unwrap().channel.is_some());
+        assert!(load(&f).channel.is_some());
 
-        host(&f)
-            .remove_data(&name("old"), Some(vault::SIGNIN))
-            .unwrap();
+        remove(&f, "work").unwrap();
         assert!(!has(&f.vault, vault::SIGNIN) && !has(&f.vault, "upload/bb"));
-        assert!(f.store.load::<Config>().unwrap().channel.is_none());
+        assert!(load(&f).channel.is_none());
         // So does the copy of the earlier config, which names its channel.
         assert!(!copy.exists());
         // Another profile's sign-in and the shared client stay.
-        assert!(has(&f.vault, "work/signin") && has(&f.vault, vault::CLIENT_SECRET));
+        assert!(has(&f.vault, "old/signin") && has(&f.vault, vault::CLIENT_SECRET));
     }
 
-    /// A vault that fails once: on the delete of one entry, or on the
-    /// first profile rename.
+    /// A profile a config has under one of youtube's own names keeps working
+    /// and can be renamed, but its removal would take the shared entries too.
+    #[test]
+    fn a_profile_stored_under_a_reserved_name_is_not_removed() {
+        let f = written(r#"{"profiles": {"client": {}}}"#);
+        rename(&f, "client", "work").unwrap();
+        assert!(remove(&f, "work").is_err());
+        assert!(has(&f.vault, vault::CLIENT_SECRET));
+        assert!(load(&f).profiles.contains(&name("work")));
+    }
+
+    #[test]
+    fn leftovers_are_listed_and_removed_without_the_shared_entries() {
+        let f = written(r#"{"profiles": {"old": {}}}"#);
+        let found = || {
+            let mut found = Leftovers::new(BIN, &load(&f).profiles).unwrap();
+            for n in vault::RESERVED_PROFILES {
+                found.reserve(n);
+            }
+            host(&f)
+                .leftovers(&LeftoversArgs::default(), &mut found)
+                .unwrap();
+            found.list().leftovers
+        };
+        let list = found();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            (list[0].storage_name.as_str(), list[0].entries),
+            ("home", 2)
+        );
+        let leftover = |n: &str| {
+            let cmd = ProfilesCommand::Leftovers(LeftoversArgs {
+                remove: Some(n.into()),
+                force: true,
+                ..LeftoversArgs::default()
+            });
+            run(&cmd, &host(&f), &quiet())
+        };
+        for n in ["client", "upload", "old"] {
+            assert!(leftover(n).is_err(), "{n}");
+        }
+        leftover("home").unwrap();
+        assert!(found().is_empty());
+        assert_eq!(
+            f.vault.names().unwrap(),
+            [
+                vault::CLIENT_SECRET,
+                "old/signin",
+                vault::SIGNIN,
+                "upload/bb"
+            ]
+        );
+    }
+
+    /// The profile leaves the config before the lock is released, so a sign-in
+    /// waiting for it finds the profile gone.
+    #[test]
+    fn a_remove_drops_the_profile_while_it_holds_the_lock() {
+        let f = fixture();
+        crate::config::update(&f.store, |c| Ok(c.profiles.add(name("home")))).unwrap();
+        let gone = prof(&f, "home");
+        put(&f.vault, &gone.signin);
+        let held = std::cell::Cell::new(false);
+        host(&f)
+            .remove_data(&gone.stored, &|| {
+                assert!(!has(&f.vault, &gone.signin));
+                held.set(f.lock.try_hold(|| Ok(()))?.is_none());
+                Ok(())
+            })
+            .unwrap();
+        assert!(held.get());
+    }
+
+    /// With the vault's key lost no file says whose ledger it is. A removal
+    /// still takes the profile and its sign-in, and says what it left.
+    #[test]
+    fn a_remove_needs_no_vault_key() {
+        use pk_cli_auth::vault::{MemoryKeys, Vault as Sealed};
+        let f = fixture();
+        crate::config::update(&f.store, |c| {
+            c.profiles.adopt_legacy(name("work"), vault::SIGNIN)?;
+            c.profiles.add(name("home"));
+            c.profiles.add(name("other"));
+            Ok(())
+        })
+        .unwrap();
+        let dir = f._dir.path().join("vault");
+        let sealed = Sealed::new(MemoryKeys::new(), dir.clone());
+        let [work, home, other] = ["work", "home", "other"].map(|n| prof(&f, n));
+        for p in [&work, &home, &other] {
+            for n in [p.signin.clone(), format!("{}aa", p.uploads)] {
+                Vault::write(&sealed, &n, &Secret::new("v")).unwrap();
+            }
+        }
+        // The same files, and a Keychain that holds no key for them.
+        let lost = Sealed::new(MemoryKeys::new(), dir);
+        Vault::names(&lost).unwrap_err();
+        let notes = std::cell::RefCell::new(Vec::new());
+        let note = |m: &str| notes.borrow_mut().push(m.to_string());
+        let h = Host {
+            store: &f.store,
+            vault: &lost,
+            lock: &f.lock,
+            note: &note,
+        };
+        for n in ["work", "home"] {
+            let cmd = ProfilesCommand::Remove {
+                name: n.into(),
+                force: true,
+            };
+            run(&cmd, &h, &quiet()).unwrap();
+        }
+        let left = load(&f).profiles;
+        assert_eq!(left.names().collect::<Vec<_>>(), [&name("other")]);
+        let there = |n: &str| Vault::contains(&sealed, n).unwrap();
+        assert!(!there(&work.signin) && !there(&home.signin) && there(&other.signin));
+        assert!(there(&format!("{}aa", home.uploads)));
+        let notes = notes.take();
+        assert_eq!(notes.len(), 2);
+        // `leftovers` does not list the ledger from before profiles.
+        assert!(notes[0].contains("profiles adopt"), "{}", notes[0]);
+        assert!(notes[1].contains("profiles leftovers"), "{}", notes[1]);
+
+        // As the first note says, once the key reads: that deletes it.
+        let h = Host {
+            vault: &sealed,
+            ..h
+        };
+        for cmd in [
+            ProfilesCommand::Adopt {
+                name: "again".into(),
+            },
+            ProfilesCommand::Remove {
+                name: "again".into(),
+                force: true,
+            },
+        ] {
+            run(&cmd, &h, &quiet()).unwrap();
+        }
+        assert!(!there("upload/aa"));
+    }
+
+    /// A key that was not given is not lost: denied, refused or not answered,
+    /// or the Keychain not reached. The removal stops with nothing changed.
+    #[test]
+    fn a_remove_stops_when_the_key_is_not_given() {
+        use pk_cli_auth::vault::{KeyStore, MemoryKeys, Vault as Sealed};
+        use pk_cli_core::Reason;
+        struct Refusing(CliError);
+        impl KeyStore for Refusing {
+            fn get(&self, _: &str) -> Result<Option<Secret>, CliError> {
+                Err(self.0.clone())
+            }
+            fn set(&self, _: &str, _: &Secret) -> Result<(), CliError> {
+                Err(self.0.clone())
+            }
+            fn delete(&self, _: &str) -> Result<bool, CliError> {
+                Err(self.0.clone())
+            }
+        }
+        for refused in [
+            CliError::Keychain("denied".into()),
+            CliError::Auth("not answered".into()).because(Reason::CredentialUnreadable),
+            CliError::Upstream("not reached".into()).because(Reason::KeychainUnreachable),
+        ] {
+            let f = fixture();
+            crate::config::update(&f.store, |c| {
+                c.profiles.adopt_legacy(name("work"), vault::SIGNIN)?;
+                c.profiles.add(name("home"));
+                Ok(())
+            })
+            .unwrap();
+            let dir = f._dir.path().join("vault");
+            let sealed = Sealed::new(MemoryKeys::new(), dir.clone());
+            let mut entries = Vec::new();
+            for p in ["work", "home"].map(|n| prof(&f, n)) {
+                entries.extend([p.signin, format!("{}aa", p.uploads)]);
+            }
+            for n in &entries {
+                Vault::write(&sealed, n, &Secret::new("v")).unwrap();
+            }
+            let code = refused.exit_code();
+            let asked = Sealed::new(Refusing(refused), dir);
+            let h = Host {
+                store: &f.store,
+                vault: &asked,
+                lock: &f.lock,
+                note: &|m| panic!("{m}"),
+            };
+            for n in ["work", "home"] {
+                let cmd = ProfilesCommand::Remove {
+                    name: n.into(),
+                    force: true,
+                };
+                assert_eq!(run(&cmd, &h, &quiet()).unwrap_err().exit_code(), code);
+            }
+            assert_eq!(load(&f).profiles.names().count(), 2);
+            for n in &entries {
+                assert!(Vault::contains(&sealed, n).unwrap(), "{n}");
+            }
+        }
+    }
+
+    /// A vault that fails once: on the delete of one entry.
     struct Flaky {
         inner: MemoryVault,
         fail_delete: std::sync::Mutex<Option<String>>,
-        fail_rename: std::sync::atomic::AtomicBool,
     }
 
     impl Flaky {
@@ -355,7 +662,6 @@ mod tests {
             Flaky {
                 inner: MemoryVault::default(),
                 fail_delete: std::sync::Mutex::new(None),
-                fail_rename: std::sync::atomic::AtomicBool::new(false),
             }
         }
     }
@@ -394,17 +700,14 @@ mod tests {
         fn place(&self) -> String {
             self.inner.place()
         }
-        fn rename_profile(&self, from: &str, to: &str) -> Result<ProfileMove, CliError> {
-            if self
-                .fail_rename
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                return Err(injected());
-            }
-            self.inner.rename_profile(from, to)
+        fn remove_owned(&self, gone: &StoredProfile) -> Result<ProfileRemoval, CliError> {
+            self.inner.remove_owned(gone)
         }
-        fn remove_profile(&self, name: &str) -> Result<ProfileMove, CliError> {
-            self.inner.remove_profile(name)
+        fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+            self.inner.leftovers(args, found)
+        }
+        fn remove_leftover(&self, left: &Leftover) -> Result<ProfileRemoval, CliError> {
+            self.inner.remove_leftover(left)
         }
     }
 
@@ -429,7 +732,7 @@ mod tests {
         cfg.profiles
             .adopt_legacy(name("work"), vault::SIGNIN)
             .unwrap();
-        cfg.profiles.add(name("home"));
+        cfg.profiles.add_keyed_by_name(name("home"));
         f.store.save(&cfg).unwrap();
         let h = Host {
             store: &f.store,
@@ -456,77 +759,6 @@ mod tests {
         assert_eq!(flaky.names().unwrap(), ["home/signin"]);
         let cfg: Config = f.store.load().unwrap();
         assert!(!cfg.profiles.contains(&name("work")) && cfg.channel.is_none());
-    }
-
-    #[test]
-    fn a_rename_that_fails_leaves_the_old_name_and_runs_again() {
-        let f = fixture();
-        let flaky = Flaky::new();
-        for n in ["home/signin", "home/upload/aa"] {
-            flaky.write(n, &Secret::new("v")).unwrap();
-        }
-        let mut cfg = Config::default();
-        cfg.profiles.add(name("home"));
-        cfg.profiles.add(name("work"));
-        f.store.save(&cfg).unwrap();
-        let h = Host {
-            store: &f.store,
-            vault: &flaky,
-            lock: &f.lock,
-            note: &|_| {},
-        };
-        // A taken target is refused before anything moves.
-        let taken = ProfilesCommand::Rename {
-            from: "home".into(),
-            to: "work".into(),
-        };
-        assert_eq!(run(&taken, &h, &quiet()).unwrap_err().exit_code(), 2);
-        assert!(flaky.contains("home/signin").unwrap());
-        let rename = ProfilesCommand::Rename {
-            from: "home".into(),
-            to: "own".into(),
-        };
-        flaky
-            .fail_rename
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(run(&rename, &h, &quiet()).is_err());
-        let cfg: Config = f.store.load().unwrap();
-        assert!(cfg.profiles.contains(&name("home")) && !cfg.profiles.contains(&name("own")));
-        run(&rename, &h, &quiet()).unwrap();
-        assert_eq!(flaky.names().unwrap(), ["own/signin", "own/upload/aa"]);
-        let cfg: Config = f.store.load().unwrap();
-        assert!(cfg.profiles.contains(&name("own")) && !cfg.profiles.contains(&name("home")));
-    }
-
-    #[test]
-    fn a_rename_waits_for_a_renewal_and_moves_what_it_stored() {
-        let f = fixture();
-        for n in ["home/signin", "home/upload/aa"] {
-            put(&f.vault, n);
-        }
-        let held = std::sync::Barrier::new(2);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                f.lock
-                    .hold(|| {
-                        held.wait();
-                        std::thread::sleep(std::time::Duration::from_millis(300));
-                        f.vault.write("home/signin", &Secret::new("renewed"))
-                    })
-                    .unwrap();
-            });
-            held.wait();
-            let h = Host {
-                store: &f.store,
-                vault: &f.vault,
-                lock: &f.lock,
-                note: &|_| {},
-            };
-            h.rename_data(&name("home"), &name("own")).unwrap();
-        });
-        assert_eq!(f.vault.names().unwrap(), ["own/signin", "own/upload/aa"]);
-        let moved = f.vault.read("own/signin").unwrap().unwrap();
-        assert_eq!(moved.expose(), "renewed");
     }
 
     /// The notes `profiles add home` prints over `entries`.
@@ -563,8 +795,12 @@ mod tests {
         ] {
             let notes = notes_on_add(entries, false);
             assert_eq!(notes.len(), 1, "{what}");
-            assert!(notes[0].contains(what) && notes[0].contains("youtube profiles adopt"));
+            let note = notes[0].to_lowercase();
+            assert!(note.contains(what) && note.contains("youtube profiles adopt"));
         }
+        // With no profile at all the entries may be a lost config's.
+        let notes = notes_on_add(&[client, "gone/signin", "gone/upload/aa"], false);
+        assert!(notes[0].contains("posts recover") && notes[0].contains("A lost config"));
         assert!(notes_on_add(&[client], false).is_empty());
         assert!(notes_on_add(&[client, vault::SIGNIN, "upload/aa"], true).is_empty());
     }
@@ -576,7 +812,8 @@ mod tests {
         let h = host(&f);
         assert_eq!(h.legacy_credential().unwrap().as_deref(), Some("signin"));
         // Beside another profile's entries too.
-        crate::config::update(&f.store, |c| Ok(c.profiles.add(name("home")))).unwrap();
+        crate::config::update(&f.store, |c| Ok(c.profiles.add_keyed_by_name(name("home"))))
+            .unwrap();
         put(&f.vault, "home/signin");
         assert_eq!(h.legacy_credential().unwrap().as_deref(), Some("signin"));
         f.vault.delete("upload/aa").unwrap();
@@ -598,11 +835,12 @@ mod tests {
                 to: "client".into(),
             },
         ] {
-            assert_eq!(check_names(&cmd).unwrap_err().exit_code(), 2);
+            let f = fixture();
+            put(&f.vault, vault::SIGNIN);
+            crate::config::update(&f.store, |c| Ok(c.profiles.add(name("work")))).unwrap();
+            let e = run(&cmd, &host(&f), &quiet()).unwrap_err();
+            assert_eq!(e.exit_code(), 2);
+            assert_eq!(load(&f).profiles.names().count(), 1);
         }
-        assert!(check_names(&ProfilesCommand::Add {
-            name: "work".into()
-        })
-        .is_ok());
     }
 }

@@ -6,13 +6,16 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use pk_cli_auth::oauth::{ClientAuth, OAuthClient, TokenRequest, TokenSet};
+use pk_cli_auth::profile::store_renewal;
 use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_config::ConfigStore;
 use pk_cli_core::transport::{HttpRequest, HttpResponse, Transport};
 use pk_cli_core::{block_on, CliError, Reason};
 use pk_cli_secrets::Secret;
 use serde_json::{json, Value};
 
 use crate::commands::ProfileUse;
+use crate::config::Config;
 use crate::vault::{self, Vault};
 
 pub const BIN: &str = "youtube";
@@ -23,6 +26,9 @@ pub const QUOTA_EXCEEDED: Reason = Reason::Provider("quota_exceeded");
 pub const UPLOAD_LIMIT: Reason = Reason::Provider("upload_limit_exceeded");
 /// The sign-in lacks a scope the call needs.
 pub const MISSING_SCOPE: Reason = Reason::Provider("missing_scope");
+/// The sign-in acts as another channel than the one the run is for: the
+/// config's record, or the one the profile had when the run started.
+pub const ACCOUNT_MISMATCH: Reason = Reason::Provider("account_mismatch");
 /// The Google account has no YouTube channel.
 pub const NO_CHANNEL: Reason = Reason::Provider("no_channel");
 /// The video's comments are turned off (made-for-kids videos always are).
@@ -69,6 +75,8 @@ pub struct Session<'a, T: Transport> {
     pub transport: &'a T,
     pub vault: &'a dyn Vault,
     pub lock: &'a RefreshLock,
+    /// A renewal looks in it whether the profile is still there.
+    pub config: &'a ConfigStore,
     pub client: Client,
     pub api_base: String,
     pub upload_base: String,
@@ -76,6 +84,9 @@ pub struct Session<'a, T: Transport> {
     /// sign-in's vault entry.
     pub profile: ProfileUse,
     tokens: RefCell<TokenSet>,
+    /// The channel the run is for. A sign-in stored meanwhile, which a
+    /// renewal picks up, has to act as it.
+    pub channel: Option<String>,
     /// How a wait between tries is spent; the tests pass one that returns.
     pub sleep: fn(Duration),
 }
@@ -88,6 +99,7 @@ impl<'a, T: Transport> Session<'a, T> {
         transport: &'a T,
         vault: &'a dyn Vault,
         lock: &'a RefreshLock,
+        config: &'a ConfigStore,
         client: Client,
         api_base: String,
         upload_base: String,
@@ -98,11 +110,13 @@ impl<'a, T: Transport> Session<'a, T> {
             transport,
             vault,
             lock,
+            config,
             client,
             api_base,
             upload_base,
             profile,
             tokens: RefCell::new(tokens),
+            channel: None,
             sleep: std::thread::sleep,
         }
     }
@@ -164,12 +178,54 @@ impl<'a, T: Transport> Session<'a, T> {
                     }
                 })?;
                 let fresh = TokenSet::from_response(answer, now(), Some(&latest));
-                vault::save_tokens(self.vault, &self.profile.signin, &fresh)?;
+                store_renewal(
+                    || Ok(self.config.load::<Config>()?.profiles),
+                    &self.profile.stored,
+                    |_| vault::save_tokens(self.vault, &self.profile.signin, &fresh),
+                )?;
                 Ok(fresh)
             },
         )?;
+        // A renewal keeps the refresh token; another one is another sign-in.
+        if self.tokens.borrow().refresh_token != fresh.refresh_token {
+            self.check_channel(&fresh)?;
+        }
         *self.tokens.borrow_mut() = fresh;
         Ok(())
+    }
+
+    /// Refuse a sign-in stored since the run started that is not for its
+    /// channel. Asked of YouTube: the config's record is written a moment
+    /// after the sign-in.
+    fn check_channel(&self, fresh: &TokenSet) -> Result<(), CliError> {
+        let Some(want) = &self.channel else {
+            return Ok(());
+        };
+        let req = HttpRequest::get(self.url("channels"))
+            .query(&[("part", "id".to_string()), ("mine", "true".to_string())])
+            .header("Authorization", format!("Bearer {}", fresh.access_token))
+            .header("Accept", "application/json")
+            .user_agent(BIN, env!("CARGO_PKG_VERSION"));
+        let resp = block_on(self.transport.send(req))?;
+        if !resp.is_success() {
+            return Err(youtube_error(&resp));
+        }
+        let got = parse(&resp)?["items"][0]["id"]
+            .as_str()
+            .unwrap_or("none")
+            .to_string();
+        if &got == want {
+            return Ok(());
+        }
+        Err(CliError::Auth(format!(
+            "this profile was signed in again as channel {got} while this command ran for channel \
+             {want}; it stopped there"
+        ))
+        .because(ACCOUNT_MISMATCH)
+        .with_remedy(format!(
+            "`{}` as the channel's owner, then run the command again",
+            self.profile.login()
+        )))
     }
 
     /// `path` under the API base (`channels`, `videos?id=…`).

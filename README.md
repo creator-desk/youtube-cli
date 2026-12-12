@@ -24,7 +24,7 @@ is not picked for you. Without it a command exits 2, listing the profiles.
 ```sh
 youtube profiles list                 # the names
 youtube profiles add home             # then: youtube --profile home auth login
-youtube profiles rename home brand
+youtube profiles rename home brand    # keeps its sign-in and upload ledger
 youtube profiles remove brand         # asks first; --force to skip
 youtube profiles adopt work           # names the sign-in kept before profiles
 ```
@@ -34,14 +34,52 @@ set-client`, `self-update` and `completions` need no profile. The OAuth
 client and the defaults for new posts (`config`) are shared: every profile
 signs in through the same Google Cloud project, and so shares its quota.
 
-A profile's sign-in and upload ledger are vault entries under its name, so
-adding a profile asks the Keychain for nothing new. An install from before
+A profile's sign-in and upload ledger are vault entries, so adding a profile
+asks the Keychain for nothing new. They are kept under the profile's storage
+name, which it gets when it is added and keeps through renames. A profile
+removed and added again under the same name is a new one, with neither. A
+profile made before storage names is kept under the name it had then, and
+goes on working as it is. `youtube profiles leftovers` lists what is kept
+under a storage name no profile has. `--remove <STORAGE_NAME>` deletes it,
+which cannot be undone: it asks first unless `--force`, and another `--config`
+may have a profile stored there, which this one cannot see.
+
+An install from before
 profiles had one sign-in; `youtube profiles adopt <NAME>` names it, leaving
 it where it is (no Keychain dialog, no new sign-in). Adopt it before adding
 profiles: its upload ledger is what stops a video posted before from being
 posted again, and a new profile does not use it. `profiles add` says so while an
 earlier sign-in is unadopted. If only an upload ledger is left, it says so
 only before the first profile is added, so adopt first.
+
+### A lost config
+
+The config says which storage name is whose. With a config that was lost,
+made anew or put back from before the profile was added, a profile added
+again has no sign-in and an empty upload ledger. `posts create` still refuses
+(exit 2) a file that a ledger no profile has says went to the same channel,
+unless `--again`. A ledger entry written before 0.2.0 does not name its
+channel, so there it only warns and lists it in `ownerless_uploads`. To give the profile its ledger back:
+
+1. `youtube profiles add work`, if `work` is not there, and sign in again
+   (after `auth set-client` when the OAuth client went with the config). For
+   the profile that had adopted the sign-in from before profiles, run `youtube
+   profiles adopt work` instead of `add`: that gives it its ledger too, and it
+   is done. If it was added already, `youtube --profile work posts recover
+   upload --include-no-channel` takes that ledger over, including the entries
+   from before 0.2.0, which name no channel; use the flag only if that ledger
+   was this channel's.
+2. `youtube profiles leftovers` lists the earlier storage name, say
+   `work.0a1b2c3d4e5f6a7b`.
+3. `youtube --profile work posts recover work.0a1b2c3d4e5f6a7b` adds that
+   ledger's entries to the profile's own, those of the profile's channel
+   only. What was posted since the loss stays in it. Running it twice changes
+   nothing. Entries from before 0.2.0 name no channel: `--include-no-channel`
+   takes those too, if you know that the ledger was this channel's. It says
+   what it left and why.
+4. `youtube profiles leftovers --remove work.0a1b2c3d4e5f6a7b` then deletes the
+   earlier ledger and sign-in. Do this last, with nothing left out of step 3
+   that you need: it deletes the only record of those posts.
 
 ## Commands
 
@@ -52,7 +90,7 @@ only before the first profile is added, so adopt first.
 | `auth logout [--keep-grant] [--forget]` | Remove the sign-in and revoke it at Google | `auth-logout/v1` |
 | `auth set-client --json-stdin` | Store the OAuth client from Google's JSON file | `auth-set-client/v1` |
 | `auth key` | Read the vault's key from the Keychain and say whether macOS asked | `auth-key/v1` |
-| `profiles list\|add\|rename\|remove\|adopt` | The profiles, one channel each (no `--profile`) | `profile-list/v1`, `profile-change/v1` |
+| `profiles list\|add\|rename\|remove\|adopt\|leftovers` | The profiles, one channel each, and what is kept for none of them (no `--profile`) | `profile-list/v1`, `profile-change/v1`, `profile-leftovers/v1`, `profile-leftover-removed/v1` |
 | `channel [show]` | The channel's id, handle, address, description, keywords and counts | `channel/v1` |
 | `channel set --description-file <F> [--keyword K]…` | Change the channel's description, keywords or default language, keeping its other settings | `channel-update/v1` |
 | `accounts list` | The channel as a `social/v1` account | `account-list/v1` |
@@ -60,6 +98,7 @@ only before the first profile is added, so adopt first.
 | `posts list [--limit N] [--since D] [--until D]` | The channel's videos, newest first, with counts | `post-list/v1` |
 | `posts get <ID>` | One video with its counts | `post/v1` |
 | `posts uploads` | The local upload ledger | `upload-list/v1` |
+| `posts recover <STORAGE_NAME>` | Take over an upload ledger no profile has | `upload-ledger-recovered/v1` |
 | `posts forget <SHA256>` | Remove a file's ledger entry | `upload-forget/v1` |
 | `comments list <POST_ID> [--held]` | A video's comments, each thread with every reply | `comment-list/v1` |
 | `comments unanswered` | Comments by others with no reply of ours after them | `comment-unanswered/v1` |
@@ -158,8 +197,17 @@ youtube --profile work posts create short.mp4 --caption "Hearth" --privacy publi
   a week, while YouTube keeps the session).
 - **Nothing posts twice by accident.** A local ledger, keyed by the file's
   SHA-256, records each upload. Posting the same file again is refused
-  unless `--again`. `posts uploads` lists the ledger; `posts forget <SHA256>`
-  removes an entry and touches nothing on YouTube.
+  (exit 2, reason `already_posted`) unless `--again`. The reason is
+  `upload_unfinished` when an upload of the file began and did not finish, and
+  this command cannot resume it: it has other details, or the record is in a
+  ledger no profile has. The message says what to run. `posts uploads` lists
+  the ledger; `posts forget <SHA256>` removes an entry and touches nothing on
+  YouTube. Posts to this channel in a ledger no profile has are listed too
+  (`ownerless`, and `storage_name` in the table); `posts forget` does not remove
+  those. An open upload is finished only as the channel it was begun on.
+- **The channel is checked with YouTube** right before an upload or a reply
+  is sent. A sign-in for another channel than the profile's, also one stored
+  while the command asked, stops it (exit 3, reason `account_mismatch`).
 - The result is read back from YouTube before it is reported. It gives the
   video's id, its address (`/shorts/<id>` for a Short) and its status:
   `processing`, `published`, `private` or `scheduled`.
@@ -223,7 +271,7 @@ The `social/v1` profile. Every document reads back through
 | `comment/v1`, the items of `comment-list/v1` | `platform`, `post_id`, `comment_id`, `author`, `author_id`, `text`, `created_at`, `likes`, `yours`, `url`, `answered` (left out when the thread's replies could not all be read and none of ours is among those that were), `our_reply`, `replies`, `replies_cut`, `held_for_review` |
 | `comment-unanswered/v1` | `posts_checked`, `unanswered` (`platform`, `post_id`, `post_url`, `post`, `comment_id`, `author`, `author_id`, `text`, `created_at`, `replies_cut`), `truncated`, `cut_posts`, `failed_posts`, `held_for_review` |
 | `comment-reply/v1` | `platform`, `post_id`, `comment_id`, `reply_id`, `text`, `url`, `dry_run`; YouTube adds `parent_id`, `in_reply_to`, `created_at`, `held_for_review` |
-| `post-create/v1` | `platform`, `id`, `url`, `status` (`scheduled`, `private`, `published`, `processing` or `dry_run`), `dry_run`, `scheduled_at`, `caption`, `video`; YouTube adds `title`, `privacy`, `visibility`, `upload_status`, `resumed`, `verified`, `sha256` |
+| `post-create/v1` | `platform`, `id`, `url`, `status` (`scheduled`, `private`, `published`, `processing` or `dry_run`), `dry_run`, `scheduled_at`, `caption`, `video`; YouTube adds `title`, `privacy`, `visibility`, `upload_status`, `resumed`, `verified`, `sha256`, `ownerless_uploads` (not on a dry run: earlier uploads of the file, in ledgers no profile has, that name no channel; each has `storage_name` and, if it finished, `video_id`; normally empty) |
 | `account/v1`, the items of `account-list/v1` | `platform`, `id`, `name`, `handle`, `url`, `followers`, `following`, `posts`; YouTube adds `views` |
 
 `channel set` prints `channel-update/v1`, which is this CLI's own and not part
@@ -261,14 +309,15 @@ with reason `quota_exceeded`, and is not retried. A rate limit is retried.
   passed on the command line.
 - The CLI stores no data it reads from YouTube. Every list is read live.
   The upload ledger, in the vault and one per profile, holds each uploaded file's SHA-256 and
-  size, the title it was given, when it was sent, the video id, and while an
+  size, the title it was given, the channel's id, when it was sent, the video id, and while an
   upload is open, its session's address.
 - `youtube --profile <NAME> auth logout` revokes that profile's grant at
   Google and removes its sign-in. `--forget` also removes the OAuth client,
   which every profile shares, once no other sign-in is stored, and the
   Keychain key once the vault is empty. It keeps the profile's upload
   ledger, and the key with it. `profiles remove <NAME>` removes a profile's
-  sign-in and ledger from this machine without revoking the grant.
+  sign-in and ledger from this machine without revoking the grant. With the
+  vault's key lost it leaves the ledger, and says so.
 - On an install from before profiles, the first command that changes the
   settings copies them as they were to `config.json.pre-profiles`, beside
   `config.json`. After a return to 0.1.x and another upgrade it replaces that

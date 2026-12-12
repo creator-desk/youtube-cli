@@ -21,13 +21,13 @@ name = "youtube"
 path = "src/main.rs"
 
 [dependencies]
-pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0", features = ["reqwest"] }
-pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-http = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-social = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0", features = ["reqwest"] }
+pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-http = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
+pk-cli-social = { git = "https://github.com/piekstra/cli-common", tag = "v0.55.0" }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 jiff = "1.1"
