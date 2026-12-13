@@ -670,12 +670,12 @@ impl KeyStore for Refusing {
 }
 
 /// How a Keychain does not give a key that is not lost: the dialog denied
-/// (exit 1), refused or not answered (exit 3, with the reason a damaged entry
-/// has), and the Keychain not reached (exit 5).
+/// (exit 1), refused or not answered (exit 3), and the Keychain not reached
+/// (exit 5).
 pub fn refusals() -> [CliError; 3] {
     [
-        CliError::Keychain("denied".into()),
-        CliError::Auth("not answered".into()).because(Reason::CredentialUnreadable),
+        CliError::Keychain("denied".into()).because(Reason::KeyNotRead),
+        CliError::Auth("not answered".into()).because(Reason::KeyNotRead),
         CliError::Upstream("not reached".into()).because(Reason::KeychainUnreachable),
     ]
 }

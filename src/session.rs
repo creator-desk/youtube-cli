@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use pk_cli_auth::oauth::{ClientAuth, OAuthClient, TokenRequest, TokenSet};
 use pk_cli_auth::profile::store_renewal;
-use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_auth::refresh_lock::{RefreshLock, Renewing};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::transport::{HttpRequest, HttpResponse, Transport};
 use pk_cli_core::{block_on, CliError, Reason};
@@ -28,7 +28,7 @@ pub const UPLOAD_LIMIT: Reason = Reason::Provider("upload_limit_exceeded");
 pub const MISSING_SCOPE: Reason = Reason::Provider("missing_scope");
 /// The sign-in acts as another channel than the one the run is for: the
 /// config's record, or the one the profile had when the run started.
-pub const ACCOUNT_MISMATCH: Reason = Reason::Provider("account_mismatch");
+pub const ACCOUNT_MISMATCH: Reason = Reason::AccountMismatch;
 /// The Google account has no YouTube channel.
 pub const NO_CHANNEL: Reason = Reason::Provider("no_channel");
 /// The video's comments are turned off (made-for-kids videos always are).
@@ -140,6 +140,10 @@ impl<'a, T: Transport> Session<'a, T> {
     /// renewed meanwhile); without, when the stored one is due.
     pub fn renew(&self, refused: Option<&str>) -> Result<(), CliError> {
         let fresh = self.lock.renew(
+            // What is stored does not name its channel, and asking YouTube takes a
+            // token that works: `check_channel` does it right after, before
+            // anything else is sent.
+            Renewing::For(&|_| Ok(true)),
             || {
                 vault::load_tokens(self.vault, &self.profile.signin)?.ok_or_else(|| {
                     CliError::Auth("the sign-in was removed".into())

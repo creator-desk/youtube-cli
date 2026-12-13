@@ -50,6 +50,11 @@ pub const RESERVED_PROFILES: &[&str] = &["client", "upload"];
 pub trait Vault: Send + Sync {
     fn read(&self, name: &str) -> Result<Option<Secret>, CliError>;
     fn write(&self, name: &str, value: &Secret) -> Result<(), CliError>;
+    /// Whether something could be stored, asked before it is read from a
+    /// person: it reads the key where there is one.
+    fn before_signin(&self) -> Result<(), CliError> {
+        Ok(())
+    }
     /// `true` when something was removed.
     fn delete(&self, name: &str) -> Result<bool, CliError>;
     /// The names of every entry, without reading the key when there are
@@ -80,6 +85,9 @@ impl Vault for pk_cli_auth::vault::Vault {
     }
     fn write(&self, name: &str, value: &Secret) -> Result<(), CliError> {
         self.put(name, value)
+    }
+    fn before_signin(&self) -> Result<(), CliError> {
+        pk_cli_auth::vault::Vault::before_signin(self)
     }
     fn delete(&self, name: &str) -> Result<bool, CliError> {
         pk_cli_auth::vault::Vault::delete(self, name)

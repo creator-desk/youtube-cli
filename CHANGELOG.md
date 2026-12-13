@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.1
+
+- **Fixed: `auth status --check` called a sign-in not valid that it had not
+  checked**: when the Keychain did not give the key (its dialog denied or not
+  shown, or the Keychain out of reach), and when YouTube was not reached. It
+  said `session_valid: false`, and the person was sent to sign in again, which
+  mends neither. The command now fails with that error and its own exit code, as
+  the one `error` document.
+- `error.reason` of a Keychain dialog that was denied or could not be shown is
+  `key_not_read` (exit 1). It was missing for a denied one, and `credential_unreadable` for
+  one nobody answered. `credential_unreadable` means a damaged entry.
+- `auth set-client --stdin` and `--json-stdin` check that the secret can be stored
+  before they read it.
+- cli-common v0.55.0 to v0.56.0. Nothing youtube stores changes, and 0.2.0 reads
+  it.
+
 ## 0.2.0
 
 **Breaking: every command that touches a channel or its sign-in now needs

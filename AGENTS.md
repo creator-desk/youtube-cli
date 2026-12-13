@@ -4,7 +4,7 @@
 their counts, and reads and answers comments, through the YouTube Data API
 v3. It conforms to piekstra-cli/1 and the `social/v1` profile, on the
 `pk-cli-*` crates from [cli-common](https://github.com/piekstra/cli-common)
-(v0.55.0: byte bodies in the transport for uploads since v0.45.0,
+(v0.56.0: byte bodies in the transport for uploads since v0.45.0,
 `pk-cli-social`, the profile's types and its answered rule, and the
 required `--profile` with the `profiles` command since v0.48.0, and
 storage names since v0.53.0).

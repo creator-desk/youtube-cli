@@ -148,7 +148,10 @@ pub fn login_with<T: Transport>(ctx: &Ctx, a: &LoginArgs, t: &T) -> Result<(), C
         || Ok(ctx.config()?.profiles),
         &prof.stored,
         |_| {
-            let previous = ctx.vault.read(&prof.signin).ok().flatten();
+            let previous = match ctx.vault.read(&prof.signin) {
+                Err(e) if e.key_not_given() => return Err(e),
+                previous => previous.ok().flatten(),
+            };
             vault::save_tokens(ctx.vault.as_ref(), &prof.signin, &tokens)?;
             Ok((previous, ctx.vault.read(&prof.signin)?))
         },
@@ -275,6 +278,11 @@ pub fn status_with<T: Transport>(ctx: &Ctx, a: &StatusArgs, t: &T) -> Result<(),
                 if let Some(e) = expires {
                     v["expires_at"] = e.into();
                 }
+            }
+            // Not checked: the Keychain did not give the key, or YouTube was not
+            // reached. The sign-in may be fine, and a new one mends neither.
+            Err(e) if e.key_not_given() || matches!(e.base(), CliError::Upstream(_)) => {
+                return Err(e)
             }
             Err(e) => {
                 v["session_valid"] = false.into();
@@ -559,6 +567,10 @@ fn revoke<T: Transport>(t: &T, url: &str, token: &str) -> Result<bool, CliError>
 }
 
 fn set_client(ctx: &Ctx, a: &SetClientArgs) -> Result<(), CliError> {
+    if a.json_stdin || a.stdin {
+        // Before the secret is read: whether it could be stored.
+        ctx.vault.before_signin()?;
+    }
     let (id, secret) = if a.json_stdin {
         let text = read_stdin()?;
         client_from_json(text.expose(), &|m| ctx.note(m))?

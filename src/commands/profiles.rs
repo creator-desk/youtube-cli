@@ -609,8 +609,8 @@ mod tests {
             }
         }
         for refused in [
-            CliError::Keychain("denied".into()),
-            CliError::Auth("not answered".into()).because(Reason::CredentialUnreadable),
+            CliError::Keychain("denied".into()).because(Reason::KeyNotRead),
+            CliError::Auth("not answered".into()).because(Reason::KeyNotRead),
             CliError::Upstream("not reached".into()).because(Reason::KeychainUnreachable),
         ] {
             let f = fixture();

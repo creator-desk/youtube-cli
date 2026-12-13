@@ -198,7 +198,7 @@ pub fn unanswered_doc<T: Transport>(ctx: &Ctx, t: &T) -> Result<Value, CliError>
     // until approved; count them so they are not missed.
     let held = match youtube::threads(&s, ThreadScope::Channel(&channel.id), true, None) {
         Ok((h, _)) => h.len(),
-        Err(e) if e.is_auth() => return Err(e),
+        Err(e) if e.is_auth() || e.key_not_given() => return Err(e),
         Err(e) => {
             eprintln!("warning: counting held comments failed: {}", e.message());
             0
