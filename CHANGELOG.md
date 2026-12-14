@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The repository is now `creator-desk/youtube-cli`: `self-update` reads its releases there, and the
+  other links to it name it. GitHub redirects the old name.
+
 ## 0.2.1
 
 - **Fixed: `auth status --check` called a sign-in not valid that it had not
