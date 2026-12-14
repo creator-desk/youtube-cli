@@ -6,7 +6,7 @@ edition = "2021"
 # pk-cli-auth's refresh lock (File::lock) needs 1.89.
 rust-version = "1.89"
 license = "AGPL-3.0-only"
-repository = "https://github.com/piekstra/youtube-cli"
+repository = "https://github.com/creator-desk/youtube-cli"
 authors = ["piekstra"]
 keywords = ["youtube", "shorts", "youtube-data-api", "cli"]
 categories = ["command-line-utilities"]

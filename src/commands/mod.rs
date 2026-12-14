@@ -26,7 +26,7 @@ use crate::session::{Client, Session};
 use crate::vault::{self, Vault};
 
 pub const BIN: &str = crate::session::BIN;
-pub const REPO: &str = "piekstra/youtube-cli";
+pub const REPO: &str = "creator-desk/youtube-cli";
 
 /// Names the Keychain service a run uses instead of `piekstra.youtube`. For
 /// the test suite and for dogfooding error paths: a service that holds
