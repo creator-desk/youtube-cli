@@ -352,7 +352,7 @@ with reason `quota_exceeded`, and is not retried. A rate limit is retried.
 ```sh
 make install          # builds with Cargo.lock, installs to ~/.cargo/bin, signs it
 youtube profiles adopt work           # once, on an install that had a sign-in before profiles
-youtube --profile work auth key      # the first command after an install, with someone at the screen
+youtube --profile work auth key      # the first command after an install; answer its dialog with Always Allow
 ```
 
 Releases, once published, carry macOS and Linux binaries;

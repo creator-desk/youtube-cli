@@ -100,6 +100,6 @@ A command the CLI prints carries the profile, by the name it has then:
 ## Keychain
 
 Every new binary prompts once for the vault key. `youtube --profile <NAME>
-auth key` checks
-it with someone at the screen; `--no-dialog` never prompts. A `youtube` call
+auth key` raises
+that dialog once (answer Always Allow); `--no-dialog` never prompts. A `youtube` call
 that hangs is waiting on that dialog: stop calling it.
