@@ -1504,7 +1504,7 @@ dependencies = [
  "clap",
  "getrandom 0.4.4",
  "pk-cli-config",
- "pk-cli-core",
+ "pk-cli-core 0.56.0",
  "pk-cli-secrets",
  "pk-keyread",
  "serde",
@@ -1519,13 +1519,18 @@ version = "0.56.0"
 source = "git+https://github.com/piekstra/cli-common?tag=v0.56.0#6f6543ae9c988696a3ee887ca58877b49e478776"
 
 [[package]]
+name = "pk-cli-buildinfo"
+version = "0.57.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.57.0#45cfe52918490bba42ee583462fb08b3d5d9e4d3"
+
+[[package]]
 name = "pk-cli-config"
 version = "0.56.0"
 source = "git+https://github.com/piekstra/cli-common?tag=v0.56.0#6f6543ae9c988696a3ee887ca58877b49e478776"
 dependencies = [
  "clap",
  "getrandom 0.4.4",
- "pk-cli-core",
+ "pk-cli-core 0.56.0",
  "serde",
  "serde_json",
 ]
@@ -1537,19 +1542,31 @@ source = "git+https://github.com/piekstra/cli-common?tag=v0.56.0#6f6543ae9c98869
 dependencies = [
  "clap",
  "libc",
- "pk-cli-buildinfo",
+ "pk-cli-buildinfo 0.56.0",
  "reqwest",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "pk-cli-http"
-version = "0.56.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.56.0#6f6543ae9c988696a3ee887ca58877b49e478776"
+name = "pk-cli-core"
+version = "0.57.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.57.0#45cfe52918490bba42ee583462fb08b3d5d9e4d3"
 dependencies = [
  "clap",
- "pk-cli-core",
+ "libc",
+ "pk-cli-buildinfo 0.57.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pk-cli-http"
+version = "0.57.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.57.0#45cfe52918490bba42ee583462fb08b3d5d9e4d3"
+dependencies = [
+ "clap",
+ "pk-cli-core 0.57.0",
  "reqwest",
  "serde_json",
 ]
@@ -1562,7 +1579,7 @@ dependencies = [
  "clap",
  "core-foundation 0.10.1",
  "keyring",
- "pk-cli-core",
+ "pk-cli-core 0.56.0",
  "rpassword",
  "security-framework 3.7.0",
  "serde",
@@ -1577,7 +1594,7 @@ source = "git+https://github.com/piekstra/cli-common?tag=v0.56.0#6f6543ae9c98869
 dependencies = [
  "clap",
  "flate2",
- "pk-cli-core",
+ "pk-cli-core 0.56.0",
  "pk-keyread",
  "reqwest",
  "self-replace",
@@ -1590,7 +1607,7 @@ name = "pk-cli-social"
 version = "0.56.0"
 source = "git+https://github.com/piekstra/cli-common?tag=v0.56.0#6f6543ae9c988696a3ee887ca58877b49e478776"
 dependencies = [
- "pk-cli-core",
+ "pk-cli-core 0.56.0",
  "serde",
  "serde_json",
 ]
@@ -2988,7 +3005,7 @@ dependencies = [
  "jiff",
  "pk-cli-auth",
  "pk-cli-config",
- "pk-cli-core",
+ "pk-cli-core 0.56.0",
  "pk-cli-http",
  "pk-cli-secrets",
  "pk-cli-selfupdate",
