@@ -32,7 +32,9 @@ pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
             force,
         } => {
             let doc = edit(ctx, id, description, *dry_run, *force, &transport()?)?;
-            output::emit(ctx.json(), "post-update", doc, |v| output::kv(v, 0));
+            output::emit(ctx.json(), "post-update", doc, |v| {
+                output::kv(&edit_display(v), 0)
+            });
             Ok(())
         }
         PostsCmd::Create(a) => create(ctx, a, &transport()?),
@@ -1018,6 +1020,26 @@ fn replacement(video: &Value, channel: &str, description: &str) -> Result<Value,
     Ok(json!({"id":video["id"],"snippet":snippet}))
 }
 
+fn edit_display(doc: &Value) -> Value {
+    let mut shown = doc.clone();
+    for key in ["before", "description"] {
+        if let Some(text) = doc[key].as_str() {
+            shown[key] = Value::String(format!("{text:?}"));
+        }
+    }
+    shown
+}
+
+#[test]
+fn terminal_preview_keeps_controls_out_of_both_descriptions() {
+    let value = json!({"before":"old\u{1b}","description":"new\u{1b}"});
+    let shown = edit_display(&value);
+    for key in ["before", "description"] {
+        assert!(!shown[key].as_str().unwrap().contains('\u{1b}'));
+        assert!(value[key].as_str().unwrap().contains('\u{1b}'));
+    }
+}
+
 fn edit_prompt(id: &str, channel: &str, description: &str) -> String {
     format!("Replace the description of video {id} on channel {channel} with {description:?}")
 }
@@ -1043,8 +1065,11 @@ pub fn edit<T: Transport>(
         ));
     }
     let channel = ctx.channel()?;
-    let prompt = edit_prompt(id, &channel.id, description);
-    confirm::require_confirmable(force || dry_run, ctx.common.interactive(), &prompt)?;
+    confirm::require_confirmable(
+        force || dry_run,
+        ctx.common.interactive(),
+        "Change the video description",
+    )?;
     let session = ctx.session(t)?;
     let read = || {
         youtube::videos(&session, &[id.to_owned()])?
@@ -1056,7 +1081,7 @@ pub fn edit<T: Transport>(
     let before = &video["snippet"]["description"];
     let changed = before.as_str() != Some(description);
     if changed && !dry_run {
-        confirm::confirm(force, &prompt)?;
+        confirm::confirm(force, &edit_prompt(id, &channel.id, description))?;
         ctx.check_channel(
             &youtube::channel_info(&youtube::my_channel_item(&session)?)?.id,
             &channel.id,
@@ -1093,7 +1118,7 @@ pub fn edit<T: Transport>(
             }
         }
         if !verified {
-            let inspect = ctx.profile()?.command(&format!("posts get {id}"));
+            let inspect = ctx.profile()?.command(&format!("posts get {id} --json"));
             return Err(CliError::Upstream(format!(
                 "Could not verify the update. Run `{inspect}` before retrying"
             )));

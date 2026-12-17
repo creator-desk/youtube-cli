@@ -820,3 +820,24 @@ fn setup_starts_with_the_client_for_an_empty_profile() {
     assert_eq!(report["steps"][0]["done"], false);
     assert_eq!(report["next"], report["steps"][0]["action"]);
 }
+
+#[test]
+fn edit_refusal_omits_the_proposed_description() {
+    let h = profiled_home();
+    let file = h.join("config/youtube/config.json");
+    let mut cfg = json_of(&std::fs::read(&file).unwrap());
+    cfg["profiles"][PROFILE]["channel"] =
+        serde_json::json!({"id":"sample","title":"Sample","uploads":"sample"});
+    std::fs::write(file, cfg.to_string()).unwrap();
+    let (code, doc, stderr) = output_of(ytp_in(&h).args([
+        "posts",
+        "edit",
+        "vid00000002",
+        "--description",
+        "sentinel-unpublished",
+        "--json",
+    ]));
+    assert_eq!(code, 6);
+    assert!(!doc.to_string().contains("sentinel-unpublished"));
+    assert!(!stderr.contains("sentinel-unpublished"));
+}

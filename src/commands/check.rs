@@ -13,7 +13,7 @@ pub fn run(ctx: &Ctx) -> Result<(), CliError> {
             Some(cfg.client_id.is_some()),
             format!(
                 "Configure the desktop client with {}",
-                profile.command("auth set-client")
+                profile.command("auth set-client --json-stdin < client_secret.json")
             ),
         ),
         Step::new(

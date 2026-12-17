@@ -63,6 +63,7 @@ pub struct State {
     pub previous_video: Option<Value>,
     pub lose_video_response: bool,
     pub competing_description: bool,
+    pub competing_tags: bool,
     pub comments: Vec<Value>,
     pub threads: Vec<Value>,
     pub inserted: Vec<Value>,
@@ -286,6 +287,9 @@ impl FakeGoogle {
         let route = path.trim_start_matches("/youtube/v3/");
         match (req.method.as_str(), route) {
             ("GET", "channels") => {
+                if st.competing_tags {
+                    st.videos[0]["snippet"]["tags"] = json!(["newer"]);
+                }
                 if st.competing_description {
                     st.videos[0]["snippet"]["description"] = json!("Changed elsewhere");
                 }

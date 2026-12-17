@@ -2669,13 +2669,19 @@ fn video_edits_verify_uncertain_results_and_preserve_the_snippet() {
         } else {
             let e = result.unwrap_err();
             assert_eq!(e.exit_code(), 5);
-            assert!(e.message().contains("--profile work posts get"));
+            assert!(e
+                .message()
+                .contains("--profile work posts get vid00000002 --json"));
         }
         assert_eq!(g.count("PUT", "/videos"), 1);
         let st = g.state.borrow();
         assert_eq!(st.videos[0]["snippet"]["tags"][0], "scene");
         assert_eq!(st.videos[0]["snippet"]["defaultLanguage"], "en");
     }
+    let g = FakeGoogle::new();
+    g.state.borrow_mut().competing_tags = true;
+    posts::edit(&ctx, "vid00000002", "Changed", false, true, &g).unwrap();
+    assert_eq!(g.state.borrow().videos[0]["snippet"]["tags"][0], "newer");
     let g = FakeGoogle::new();
     g.state.borrow_mut().competing_description = true;
     assert!(posts::edit(&ctx, "vid00000002", "New", false, true, &g).is_err());

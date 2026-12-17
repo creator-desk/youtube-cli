@@ -385,4 +385,4 @@ Preview needs a sign-in and reads the video to check ownership. If the
 description differs, omit `--dry-run` to confirm, apply and verify the change.
 An unchanged description needs only the initial read. A noninteractive edit
 requires `--force` or `--dry-run` even when the description matches. Use
-`--force` to skip confirmation.
+`--force` to skip confirmation. After confirmation a fresh read checks for a concurrent description change. If one occurred, the CLI exits 2 before writing. Preview again before retrying.
