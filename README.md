@@ -290,6 +290,12 @@ The `social/v1` profile. Every document reads back through
 | `post-create/v1` | `platform`, `id`, `url`, `status` (`scheduled`, `private`, `published`, `processing` or `dry_run`), `dry_run`, `scheduled_at`, `caption`, `video`; YouTube adds `title`, `privacy`, `visibility`, `upload_status`, `resumed`, `verified`, `sha256`, `ownerless_uploads` (not on a dry run: earlier uploads of the file, in ledgers no profile has, that name no channel; each has `storage_name` and, if it finished, `video_id`; normally empty) |
 | `account/v1`, the items of `account-list/v1` | `platform`, `id`, `name`, `handle`, `url`, `followers`, `following`, `posts`; YouTube adds `views` |
 
+`posts edit` prints `post-update/v1` with the video `id`, the requested
+`description`, and the original description in `before` when supplied by
+YouTube. The boolean `changed` compares the two even on a preview.
+A preview has `dry_run` true and `verified` false. A successful edit or an
+unchanged value has `dry_run` false and `verified` true.
+
 `channel set` prints `channel-update/v1`, which is this CLI's own and not part
 of `social/v1`: `channel_id`, `title`, `url`, `status` (`dry_run`,
 `unchanged` or `updated`), `dry_run`, `changed`, `before` and `after`

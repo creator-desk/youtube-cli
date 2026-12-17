@@ -2687,3 +2687,16 @@ fn video_edits_verify_uncertain_results_and_preserve_the_snippet() {
     assert!(posts::edit(&ctx, "vid00000002", "New", false, true, &g).is_err());
     assert_eq!(g.count("PUT", "/videos"), 0);
 }
+
+#[test]
+fn edit_preview_omits_an_absent_description() {
+    let dir = temp_dir();
+    let (ctx, _) = signed_in(&dir);
+    let g = FakeGoogle::new();
+    g.state.borrow_mut().videos[0]["snippet"]
+        .as_object_mut()
+        .unwrap()
+        .remove("description");
+    let doc = posts::edit(&ctx, "vid00000002", "New", true, false, &g).unwrap();
+    assert!(doc.get("before").is_none());
+}

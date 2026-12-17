@@ -1124,9 +1124,11 @@ pub fn edit<T: Transport>(
             )));
         }
     }
-    Ok(
-        json!({"id":id,"before":before,"description":description,"dry_run":dry_run,"changed":changed,"verified":!dry_run}),
-    )
+    let mut result = json!({"id":id,"description":description,"dry_run":dry_run,"changed":changed,"verified":!dry_run});
+    if let Some(old) = before.as_str() {
+        result["before"] = old.into();
+    }
+    Ok(result)
 }
 
 #[test]
