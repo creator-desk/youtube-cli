@@ -1050,6 +1050,10 @@ fn preview_escapes_control_characters() {
     assert!(prompt.contains(r"First\nSecond\u{1b}"));
 }
 
+fn saved_description(video: &Value) -> &str {
+    video["snippet"]["description"].as_str().unwrap_or_default()
+}
+
 pub fn edit<T: Transport>(
     ctx: &Ctx,
     id: &str,
@@ -1079,7 +1083,7 @@ pub fn edit<T: Transport>(
     let video = read()?;
     replacement(&video, &channel.id, description)?;
     let before = &video["snippet"]["description"];
-    let changed = before.as_str() != Some(description);
+    let changed = saved_description(&video) != description;
     if changed && !dry_run {
         confirm::confirm(force, &edit_prompt(id, &channel.id, description))?;
         ctx.check_channel(
@@ -1089,7 +1093,7 @@ pub fn edit<T: Transport>(
         // Confirmation can take time. Keep the latest metadata and refuse a competing edit.
         let current = read()?;
         let body = replacement(&current, &channel.id, description)?;
-        if &current["snippet"]["description"] != before {
+        if saved_description(&current) != saved_description(&video) {
             return Err(CliError::Usage(
                 "The description changed. Preview it again before editing".into(),
             ));
@@ -1106,7 +1110,7 @@ pub fn edit<T: Transport>(
             }
             match read() {
                 Ok(after)
-                    if after["snippet"]["description"] == description
+                    if saved_description(&after) == description
                         && replacement(&after, &channel.id, description).as_ref().ok()
                             == Some(&body) =>
                 {

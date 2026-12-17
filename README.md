@@ -292,7 +292,7 @@ The `social/v1` profile. Every document reads back through
 
 `posts edit` prints `post-update/v1` with the video `id`, the requested
 `description`, and the original description in `before` when supplied by
-YouTube. The boolean `changed` compares the two even on a preview.
+YouTube. An absent description compares equal to empty text, so clearing it sends no update. The boolean `changed` compares the two even on a preview.
 A preview has `dry_run` true and `verified` false. A successful edit or an
 unchanged value has `dry_run` false and `verified` true.
 

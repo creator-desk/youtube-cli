@@ -2699,4 +2699,14 @@ fn edit_preview_omits_an_absent_description() {
         .remove("description");
     let doc = posts::edit(&ctx, "vid00000002", "New", true, false, &g).unwrap();
     assert!(doc.get("before").is_none());
+    let clear = posts::edit(&ctx, "vid00000002", "", false, true, &g).unwrap();
+    assert_eq!(clear["changed"], false);
+    assert_eq!(clear["verified"], true);
+    assert!(clear.get("before").is_none());
+    assert_eq!(g.count("PUT", "/videos"), 0);
+    posts::edit(&ctx, "vid00000002", "New", false, true, &g).unwrap();
+    let cleared = posts::edit(&ctx, "vid00000002", "", false, true, &g).unwrap();
+    assert_eq!(cleared["verified"], true);
+    assert_eq!(cleared["before"], "New");
+    assert_eq!(g.count("PUT", "/videos"), 2);
 }

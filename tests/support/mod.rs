@@ -354,6 +354,9 @@ impl FakeGoogle {
                     .unwrap();
                 st.previous_video = Some(st.videos[index].clone());
                 let mut snippet = body["snippet"].clone();
+                if snippet["description"] == "" {
+                    snippet.as_object_mut().unwrap().remove("description");
+                }
                 snippet["channelId"] = st.videos[index]["snippet"]["channelId"].clone();
                 st.videos[index]["snippet"] = snippet;
                 if st.lose_video_response {
