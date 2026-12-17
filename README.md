@@ -114,9 +114,9 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 Every command but `profiles`, `quota`, `config`, `auth set-client` and
 the standard ones takes the required `--profile <NAME>` (Profiles, above).
 Every command takes `--json` and prints one JSON document. Every write
-(`posts create`, `comments reply`, `channel set`, `posts forget`, `api` with
+(`posts create`, `posts edit`, `comments reply`, `channel set`, `posts forget`, `api` with
 a method other than GET) asks first, takes `--force` to skip the question,
-and exits 6 when it cannot ask. `posts create`, `comments reply`, `channel
+and exits 6 when it cannot ask. `posts edit`, `posts create`, `comments reply`, `channel
 set` and `posts forget` take `--dry-run`. Exit codes: 0 ok, 1 other, 2 usage, 3 auth, 4 not found,
 5 upstream (YouTube, the network, the quota) or the config lock still held
 after 10 seconds (the config was not changed; run it again), 6 confirmation required.
@@ -375,9 +375,14 @@ Public License, version 3 only (AGPL-3.0-only); see LICENSE.
 
 Run `youtube --profile <NAME> setup-check --json` for a read-only
 `setup-check/v1` report. Each step has an id, a done flag (null means unknown), an optional flag and an action. The first unfinished required step supplies `next_id` and `next`. Saved sign-in evidence
-does not prove current access. No provider request is made.
+does not prove current access. Both next fields are null when the client ID,
+saved channel and recorded scopes are present. The check reads neither the
+vault nor Google. Use `youtube --profile <NAME> auth status --check` for a live check.
 
 Preview a replacement description with
 `youtube --profile <NAME> posts edit <ID> --description "New text" --dry-run`.
-Omit `--dry-run` to confirm and apply. Use `--force` to skip the question.
-The command checks ownership and reads the snippet back after writing.
+Preview needs a sign-in and reads the video to check ownership. If the
+description differs, omit `--dry-run` to confirm, apply and verify the change.
+An unchanged description needs only the initial read. A noninteractive edit
+requires `--force` or `--dry-run` even when the description matches. Use
+`--force` to skip confirmation.

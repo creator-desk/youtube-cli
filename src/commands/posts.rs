@@ -1018,6 +1018,16 @@ fn replacement(video: &Value, channel: &str, description: &str) -> Result<Value,
     Ok(json!({"id":video["id"],"snippet":snippet}))
 }
 
+fn edit_prompt(id: &str, channel: &str, description: &str) -> String {
+    format!("Replace the description of video {id} on channel {channel} with {description:?}")
+}
+
+#[test]
+fn preview_escapes_control_characters() {
+    let prompt = edit_prompt("video", "channel", "First\nSecond\u{1b}");
+    assert!(prompt.contains(r"First\nSecond\u{1b}"));
+}
+
 pub fn edit<T: Transport>(
     ctx: &Ctx,
     id: &str,
@@ -1033,10 +1043,7 @@ pub fn edit<T: Transport>(
         ));
     }
     let channel = ctx.channel()?;
-    let prompt = format!(
-        "Replace the description of video {id} on channel {}",
-        channel.id
-    );
+    let prompt = edit_prompt(id, &channel.id, description);
     confirm::require_confirmable(force || dry_run, ctx.common.interactive(), &prompt)?;
     let session = ctx.session(t)?;
     let read = || {
@@ -1045,7 +1052,7 @@ pub fn edit<T: Transport>(
             .ok_or_else(|| CliError::NotFound(format!("Missing video {id}")))
     };
     let video = read()?;
-    let body = replacement(&video, &channel.id, description)?;
+    replacement(&video, &channel.id, description)?;
     let before = &video["snippet"]["description"];
     let changed = before.as_str() != Some(description);
     if changed && !dry_run {
@@ -1054,16 +1061,42 @@ pub fn edit<T: Transport>(
             &youtube::channel_info(&youtube::my_channel_item(&session)?)?.id,
             &channel.id,
         )?;
-        session.write("PUT", "videos", &[("part", "snippet".into())], &body)?;
-        let after = read().map_err(|_| {
-            CliError::Upstream("Update sent. Check the video before retrying".into())
-        })?;
-        if replacement(&after, &channel.id, description)? != body
-            || after["snippet"]["description"] != description
-        {
-            return Err(CliError::Upstream(
-                "Video settings did not read back as expected".into(),
+        // Confirmation can take time. Keep the latest metadata and refuse a competing edit.
+        let current = read()?;
+        let body = replacement(&current, &channel.id, description)?;
+        if &current["snippet"]["description"] != before {
+            return Err(CliError::Usage(
+                "The description changed. Preview it again before editing".into(),
             ));
+        }
+        if let Err(e) = session.write("PUT", "videos", &[("part", "snippet".into())], &body) {
+            if !super::channel::may_have_landed(&e) {
+                return Err(e);
+            }
+        }
+        let mut verified = false;
+        for wait in std::iter::once(0).chain(super::channel::READ_BACK_WAITS) {
+            if wait > 0 {
+                (ctx.sleep)(std::time::Duration::from_secs(wait));
+            }
+            match read() {
+                Ok(after)
+                    if after["snippet"]["description"] == description
+                        && replacement(&after, &channel.id, description).as_ref().ok()
+                            == Some(&body) =>
+                {
+                    verified = true;
+                    break;
+                }
+                Err(e) if !super::channel::may_have_landed(&e) => break,
+                _ => {}
+            }
+        }
+        if !verified {
+            let inspect = ctx.profile()?.command(&format!("posts get {id}"));
+            return Err(CliError::Upstream(format!(
+                "Could not verify the update. Run `{inspect}` before retrying"
+            )));
         }
     }
     Ok(

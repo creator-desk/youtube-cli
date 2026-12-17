@@ -11,12 +11,18 @@ pub fn run(ctx: &Ctx) -> Result<(), CliError> {
         Step::new(
             "client",
             Some(cfg.client_id.is_some()),
-            "Configure the desktop client with auth set-client",
+            format!(
+                "Configure the desktop client with {}",
+                profile.command("auth set-client")
+            ),
         ),
         Step::new(
             "channel",
             Some(channel.is_some()),
-            "Add the account as a tester if required, then run auth login",
+            format!(
+                "Add the account as a tester if required, then run {}",
+                profile.login()
+            ),
         ),
     ];
     for scope in crate::google::SCOPES {
@@ -25,7 +31,7 @@ pub fn run(ctx: &Ctx) -> Result<(), CliError> {
             channel
                 .as_ref()
                 .map(|c| c.scopes.iter().any(|s| s == scope.name)),
-            "Grant the missing scope with auth login",
+            format!("Grant the missing scope with {}", profile.login()),
         ));
     }
     emit(ctx, Report { steps })
@@ -35,16 +41,16 @@ pub fn run(ctx: &Ctx) -> Result<(), CliError> {
 struct Step {
     id: &'static str,
     done: Option<bool>,
-    action: &'static str,
+    action: String,
     optional: bool,
 }
 
 impl Step {
-    fn new(id: &'static str, done: Option<bool>, action: &'static str) -> Self {
+    fn new(id: &'static str, done: Option<bool>, action: impl Into<String>) -> Self {
         Self {
             id,
             done,
-            action,
+            action: action.into(),
             optional: false,
         }
     }
@@ -62,7 +68,7 @@ impl Report {
     }
     fn document(&self) -> serde_json::Value {
         let next = self.next();
-        serde_json::json!({"platform":"youtube","steps":self.steps,"next":next.map(|s|s.action),"next_id":next.map(|s|s.id)})
+        serde_json::json!({"platform":"youtube","steps":self.steps,"next":next.map(|s|&s.action),"next_id":next.map(|s|s.id)})
     }
 }
 

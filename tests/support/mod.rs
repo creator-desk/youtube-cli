@@ -59,6 +59,10 @@ pub struct State {
     pub pieces: Vec<u64>,
     pub opened: usize,
     pub videos: Vec<Value>,
+    pub stale_video_reads: usize,
+    pub previous_video: Option<Value>,
+    pub lose_video_response: bool,
+    pub competing_description: bool,
     pub comments: Vec<Value>,
     pub threads: Vec<Value>,
     pub inserted: Vec<Value>,
@@ -282,6 +286,9 @@ impl FakeGoogle {
         let route = path.trim_start_matches("/youtube/v3/");
         match (req.method.as_str(), route) {
             ("GET", "channels") => {
+                if st.competing_description {
+                    st.videos[0]["snippet"]["description"] = json!("Changed elsewhere");
+                }
                 assert_eq!(query.get("mine").map(String::as_str), Some("true"));
                 let item = match st.previous_channel.clone() {
                     Some(old) if st.stale_channel_reads > 0 => {
@@ -336,17 +343,29 @@ impl FakeGoogle {
             ("PUT", "videos") => {
                 assert_eq!(query["part"], "snippet");
                 let body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
-                let video = st
+                let index = st
                     .videos
-                    .iter_mut()
-                    .find(|v| v["id"] == body["id"])
+                    .iter()
+                    .position(|v| v["id"] == body["id"])
                     .unwrap();
-                for (key, val) in body["snippet"].as_object().unwrap() {
-                    video["snippet"][key] = val.clone();
+                st.previous_video = Some(st.videos[index].clone());
+                let mut snippet = body["snippet"].clone();
+                snippet["channelId"] = st.videos[index]["snippet"]["channelId"].clone();
+                st.videos[index]["snippet"] = snippet;
+                if st.lose_video_response {
+                    return Err(CliError::Upstream("response lost".into()));
                 }
-                Ok(json_resp(200, video.clone()))
+                Ok(json_resp(200, st.videos[index].clone()))
             }
             ("GET", "videos") => {
+                if let Some(old) = st
+                    .previous_video
+                    .clone()
+                    .filter(|_| st.stale_video_reads > 0)
+                {
+                    st.stale_video_reads -= 1;
+                    return Ok(json_resp(200, json!({"items":[old]})));
+                }
                 let ids: Vec<&str> = query
                     .get("id")
                     .map(|i| i.split(',').collect())

@@ -163,8 +163,10 @@ pub enum PostsCmd {
         id: String,
         #[arg(long, alias = "caption")]
         description: String,
+        /// Read and preview the replacement without updating the video.
         #[arg(long)]
         dry_run: bool,
+        /// Skip confirmation. Required for noninteractive updates.
         #[arg(long)]
         force: bool,
     },

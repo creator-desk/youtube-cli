@@ -18,6 +18,7 @@ pub const COSTS: &[(&str, &str, &str)] = &[
         "playlistItems.list, videos.list",
         "about 2 units per 50 videos",
     ),
+    ("posts edit","videos.list, channels.list, videos.list, videos.update, videos.list","1 unit for a preview or unchanged description. A change costs 54 to 56 units including 50 for the update and 1 to 3 verification reads"),
     ("posts get", "videos.list", "1 unit"),
     (
         "comments list",
