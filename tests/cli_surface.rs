@@ -110,6 +110,8 @@ fn every_help_page_renders() {
         vec!["posts", "create"],
         vec!["posts", "list"],
         vec!["posts", "get"],
+        vec!["setup-check"],
+        vec!["posts", "edit"],
         vec!["posts", "uploads"],
         vec!["posts", "forget"],
         vec!["comments"],
@@ -510,6 +512,15 @@ fn a_write_signed_out_stops_before_the_prompt() {
 
 /// Every command that touches the channel or its sign-in.
 const ACCOUNT_COMMANDS: &[&[&str]] = &[
+    &["setup-check"],
+    &[
+        "posts",
+        "edit",
+        "vid00000001",
+        "--description",
+        "sample",
+        "--dry-run",
+    ],
     &["auth", "login", "--no-browser"],
     &["auth", "status"],
     &["auth", "status", "--check"],

@@ -96,6 +96,8 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 | `accounts list` | The channel as a `social/v1` account | `account-list/v1` |
 | `posts create <VIDEO> --caption …` | Upload a video, now or scheduled | `post-create/v1` |
 | `posts list [--limit N] [--since D] [--until D]` | The channel's videos, newest first, with counts | `post-list/v1` |
+| `setup-check` | Saved setup steps and the next action | `setup-check/v1` |
+| `posts edit <ID> --description …` | Replace the description | `post-update/v1` |
 | `posts get <ID>` | One video with its counts | `post/v1` |
 | `posts uploads` | The local upload ledger | `upload-list/v1` |
 | `posts recover <STORAGE_NAME>` | Take over an upload ledger no profile has | `upload-ledger-recovered/v1` |
@@ -372,8 +374,7 @@ Public License, version 3 only (AGPL-3.0-only); see LICENSE.
 ## Check setup
 
 Run `youtube --profile <NAME> setup-check --json` for a read-only
-`setup-check/v1` report. Each step has an id, a done flag (null means unknown)
-and an action. The first unfinished action is next. Saved sign-in evidence
+`setup-check/v1` report. Each step has an id, a done flag (null means unknown), an optional flag and an action. The first unfinished required step supplies `next_id` and `next`. Saved sign-in evidence
 does not prove current access. No provider request is made.
 
 Preview a replacement description with
