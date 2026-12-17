@@ -25,6 +25,16 @@ const CATEGORY_INVALID: Reason = Reason::Provider("category_invalid");
 
 pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
     match cmd {
+        PostsCmd::Edit {
+            id,
+            description,
+            dry_run,
+            force,
+        } => {
+            let doc = edit(ctx, id, description, *dry_run, *force, &transport()?)?;
+            output::emit(ctx.json(), "post-update", doc, |v| output::kv(v, 0));
+            Ok(())
+        }
         PostsCmd::Create(a) => create(ctx, a, &transport()?),
         PostsCmd::List(a) => list(ctx, a, &transport()?),
         PostsCmd::Get { id } => get(ctx, id, &transport()?),
@@ -981,4 +991,92 @@ pub fn forget(ctx: &Ctx, sha: &str, dry_run: bool, force: bool) -> Result<(), Cl
         )
     });
     Ok(())
+}
+
+fn replacement(video: &Value, channel: &str, description: &str) -> Result<Value, CliError> {
+    let old = &video["snippet"];
+    if old["channelId"].as_str() != Some(channel) {
+        return Err(CliError::Usage(
+            "Video does not belong to this channel".into(),
+        ));
+    }
+    let mut snippet = json!({"description":description});
+    for key in [
+        "title",
+        "categoryId",
+        "tags",
+        "defaultLanguage",
+        "defaultAudioLanguage",
+    ] {
+        if let Some(value) = old.get(key) {
+            snippet[key] = value.clone();
+        }
+    }
+    if !snippet["title"].is_string() || !snippet["categoryId"].is_string() {
+        return Err(CliError::Upstream("Incomplete video snippet".into()));
+    }
+    Ok(json!({"id":video["id"],"snippet":snippet}))
+}
+
+pub fn edit<T: Transport>(
+    ctx: &Ctx,
+    id: &str,
+    description: &str,
+    dry_run: bool,
+    force: bool,
+    t: &T,
+) -> Result<Value, CliError> {
+    check_id("video", id)?;
+    if description.len() > 5000 || description.contains(['<', '>']) {
+        return Err(CliError::Usage(
+            "Use at most 5000 bytes without angle brackets".into(),
+        ));
+    }
+    let channel = ctx.channel()?;
+    let prompt = format!(
+        "Replace the description of video {id} on channel {}",
+        channel.id
+    );
+    confirm::require_confirmable(force || dry_run, ctx.common.interactive(), &prompt)?;
+    let session = ctx.session(t)?;
+    let read = || {
+        youtube::videos(&session, &[id.to_owned()])?
+            .pop()
+            .ok_or_else(|| CliError::NotFound(format!("Missing video {id}")))
+    };
+    let video = read()?;
+    let body = replacement(&video, &channel.id, description)?;
+    let before = &video["snippet"]["description"];
+    let changed = before.as_str() != Some(description);
+    if changed && !dry_run {
+        confirm::confirm(force, &prompt)?;
+        ctx.check_channel(
+            &youtube::channel_info(&youtube::my_channel_item(&session)?)?.id,
+            &channel.id,
+        )?;
+        session.write("PUT", "videos", &[("part", "snippet".into())], &body)?;
+        let after = read().map_err(|_| {
+            CliError::Upstream("Update sent. Check the video before retrying".into())
+        })?;
+        if replacement(&after, &channel.id, description)? != body
+            || after["snippet"]["description"] != description
+        {
+            return Err(CliError::Upstream(
+                "Video settings did not read back as expected".into(),
+            ));
+        }
+    }
+    Ok(
+        json!({"id":id,"before":before,"description":description,"dry_run":dry_run,"changed":changed,"verified":!dry_run}),
+    )
+}
+
+#[test]
+fn edit_preserves_writable_metadata_only() {
+    let video = json!({"id":"sample","snippet":{"channelId":"ours","title":"Title","categoryId":"22","tags":["sample"],"defaultLanguage":"en","localized":{},"description":"old"}});
+    assert!(replacement(&video, "other", "new").is_err());
+    assert_eq!(
+        replacement(&video, "ours", "new").unwrap(),
+        json!({"id":"sample","snippet":{"title":"Title","categoryId":"22","tags":["sample"],"defaultLanguage":"en","description":"new"}})
+    );
 }

@@ -182,3 +182,9 @@ choice on upload (`--privacy` or `--publish-at` is required; there is no
 default), to label held-for-review comments, and not to keep API data
 beyond 30 days without refreshing it (the CLI keeps none; the upload ledger
 holds the file's hash, the title it was given and the video id).
+
+## Editing descriptions
+
+A PUT to videos with part=snippet replaces the snippet. Carry forward the
+title, category, tags and language settings. Check channel ownership and
+compare writable fields on a fresh read. A failed read does not undo a PUT.

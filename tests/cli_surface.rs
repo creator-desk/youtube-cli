@@ -800,3 +800,12 @@ fn no_message_or_help_names_an_account_command_without_profile() {
         }
     }
 }
+
+#[test]
+fn setup_starts_with_the_client_for_an_empty_profile() {
+    let (code, report, _) = run_as_profile(&["setup-check", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(report["schema"], "setup-check/v1");
+    assert_eq!(report["steps"][0]["done"], false);
+    assert_eq!(report["next"], report["steps"][0]["action"]);
+}

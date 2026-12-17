@@ -2634,3 +2634,18 @@ fn printed_commands_name_the_profile_and_remove_a_damaged_record() {
     posts::forget(&ctx, &sha, false, true).unwrap();
     assert!(!vault.contains(&format!("{UPLOADS_PREFIX}{sha}")).unwrap());
 }
+
+#[test]
+fn edit_previews_then_updates_once_and_verifies() {
+    let dir = temp_dir();
+    let (ctx, _) = signed_in(&dir);
+    let g = FakeGoogle::new();
+    let edit = |dry, force| posts::edit(&ctx, "vid00000002", "New description", dry, force, &g);
+    assert_eq!(edit(false, false).unwrap_err().exit_code(), 6);
+    assert_eq!(edit(true, false).unwrap()["verified"], false);
+    assert_eq!(g.count("PUT", "/videos"), 0);
+    assert_eq!(edit(false, true).unwrap()["verified"], true);
+    assert_eq!(g.count("GET", "/videos"), 3);
+    assert_eq!(edit(false, true).unwrap()["changed"], false);
+    assert_eq!(g.count("PUT", "/videos"), 1);
+}

@@ -333,6 +333,19 @@ impl FakeGoogle {
                 assert_eq!(query.get("playlistId").map(String::as_str), Some(UPLOADS));
                 Ok(json_resp(200, fixture("playlist_items.json")))
             }
+            ("PUT", "videos") => {
+                assert_eq!(query["part"], "snippet");
+                let body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+                let video = st
+                    .videos
+                    .iter_mut()
+                    .find(|v| v["id"] == body["id"])
+                    .unwrap();
+                for (key, val) in body["snippet"].as_object().unwrap() {
+                    video["snippet"][key] = val.clone();
+                }
+                Ok(json_resp(200, video.clone()))
+            }
             ("GET", "videos") => {
                 let ids: Vec<&str> = query
                     .get("id")

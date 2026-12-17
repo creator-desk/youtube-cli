@@ -368,3 +368,15 @@ reaches Google. See [AGENTS.md](AGENTS.md) and [docs/api.md](docs/api.md).
 
 Copyright (C) 2026 Caleb Piekstra. Licensed under the GNU Affero General
 Public License, version 3 only (AGPL-3.0-only); see LICENSE.
+
+## Check setup
+
+Run `youtube --profile <NAME> setup-check --json` for a read-only
+`setup-check/v1` report. Each step has an id, a done flag (null means unknown)
+and an action. The first unfinished action is next. Saved sign-in evidence
+does not prove current access. No provider request is made.
+
+Preview a replacement description with
+`youtube --profile <NAME> posts edit <ID> --description "New text" --dry-run`.
+Omit `--dry-run` to confirm and apply. Use `--force` to skip the question.
+The command checks ownership and reads the snippet back after writing.
