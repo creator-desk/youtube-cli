@@ -37,6 +37,8 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Check saved setup steps and show the next action without contacting the provider.
+    SetupCheck,
     /// Sign in to the Google account that owns the channel, store the OAuth
     /// client, and the stored sign-in.
     #[command(subcommand)]
@@ -156,6 +158,20 @@ pub struct SetClientArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PostsCmd {
+    /// Replace a video's description, preserving other snippet settings.
+    Edit {
+        id: String,
+        /// Replacement description, up to 5,000 UTF-8 bytes without angle brackets.
+        /// Pass an empty string to clear the description.
+        #[arg(long, alias = "caption")]
+        description: String,
+        /// Read and preview the replacement without updating the video.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip confirmation. Required for noninteractive updates.
+        #[arg(long)]
+        force: bool,
+    },
     /// Upload a video with its caption, now or at a set time
     /// (post-create/v1). Asks first unless --force. A rerun with the same
     /// file resumes an interrupted upload, and refuses a finished one

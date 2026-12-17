@@ -110,6 +110,8 @@ fn every_help_page_renders() {
         vec!["posts", "create"],
         vec!["posts", "list"],
         vec!["posts", "get"],
+        vec!["setup-check"],
+        vec!["posts", "edit"],
         vec!["posts", "uploads"],
         vec!["posts", "forget"],
         vec!["comments"],
@@ -510,6 +512,15 @@ fn a_write_signed_out_stops_before_the_prompt() {
 
 /// Every command that touches the channel or its sign-in.
 const ACCOUNT_COMMANDS: &[&[&str]] = &[
+    &["setup-check"],
+    &[
+        "posts",
+        "edit",
+        "vid00000001",
+        "--description",
+        "sample",
+        "--dry-run",
+    ],
     &["auth", "login", "--no-browser"],
     &["auth", "status"],
     &["auth", "status", "--check"],
@@ -799,4 +810,34 @@ fn no_message_or_help_names_an_account_command_without_profile() {
             }
         }
     }
+}
+
+#[test]
+fn setup_starts_with_the_client_for_an_empty_profile() {
+    let (code, report, _) = run_as_profile(&["setup-check", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(report["schema"], "setup-check/v1");
+    assert_eq!(report["steps"][0]["done"], false);
+    assert_eq!(report["next"], report["steps"][0]["action"]);
+}
+
+#[test]
+fn edit_refusal_omits_the_proposed_description() {
+    let h = profiled_home();
+    let file = h.join("config/youtube/config.json");
+    let mut cfg = json_of(&std::fs::read(&file).unwrap());
+    cfg["profiles"][PROFILE]["channel"] =
+        serde_json::json!({"id":"sample","title":"Sample","uploads":"sample"});
+    std::fs::write(file, cfg.to_string()).unwrap();
+    let (code, doc, stderr) = output_of(ytp_in(&h).args([
+        "posts",
+        "edit",
+        "vid00000002",
+        "--description",
+        "sentinel-unpublished",
+        "--json",
+    ]));
+    assert_eq!(code, 6);
+    assert!(!doc.to_string().contains("sentinel-unpublished"));
+    assert!(!stderr.contains("sentinel-unpublished"));
 }

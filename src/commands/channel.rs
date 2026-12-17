@@ -18,7 +18,7 @@ pub const UPDATE_UNITS: u64 = 50;
 
 /// The waits before each read-back of an update after the first, which
 /// may come before YouTube serves the new settings.
-const READ_BACK_WAITS: [u64; 2] = [2, 4];
+pub(super) const READ_BACK_WAITS: [u64; 2] = [2, 4];
 
 pub fn run<T: Transport>(ctx: &Ctx, a: &ChannelArgs, t: &T) -> Result<(), CliError> {
     match &a.command {
@@ -165,7 +165,7 @@ fn prompt(changed: &[&str], after: &Settings, title: &str) -> String {
 
 /// A failed write that may still have been applied: a 5xx or a lost
 /// connection, with no reason YouTube gave for refusing it.
-fn may_have_landed(e: &CliError) -> bool {
+pub(super) fn may_have_landed(e: &CliError) -> bool {
     e.exit_code() == 5 && e.reason().is_none()
 }
 

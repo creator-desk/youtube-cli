@@ -85,6 +85,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Auth(cmd) => commands::auth::run(&ctx, cmd),
         Command::Channel(a) => commands::channel::run(&ctx, a, &transport()?),
         Command::Accounts(AccountsCmd::List) => commands::channel::accounts(&ctx, &transport()?),
+        Command::SetupCheck => commands::check::run(&ctx),
         Command::Posts(cmd) => commands::posts::run(&ctx, cmd),
         Command::Comments(cmd) => commands::comments::run(&ctx, cmd),
         Command::Categories(a) => commands::channel::categories(&ctx, a, &transport()?),

@@ -51,6 +51,7 @@ Bearer`, except the upload.
 | `channel`, `accounts list`, `auth login` | `GET channels?part=id,snippet,contentDetails,statistics,brandingSettings&mine=true` |
 | `channel set` | `GET channels?…&mine=true`, `PUT channels?part=brandingSettings` with `{"id","brandingSettings":{"channel":{…}}}` (not retried), then `GET channels?…&mine=true` until it reads as sent (at most 3 reads, 2 and 4 seconds apart), also after a 5xx or a lost connection on the PUT |
 | `posts list` | `GET playlistItems?part=snippet,contentDetails&playlistId=<uploads>&maxResults=50`, then `GET videos?part=snippet,status,statistics,contentDetails,fileDetails&id=<up to 50>` |
+| `posts edit` | Read the video by ID. For a confirmed change check the signed-in channel with `GET channels?…&mine=true`, refresh the video metadata, send one `PUT videos?part=snippet` and verify with up to three video reads. A lost connection or upstream error without a provider reason also triggers verification. Waits are 2 and 4 seconds. If uncertain, inspect with `youtube --profile <NAME> posts get <ID> --json` before retrying. |
 | `posts get` | `GET videos?…&id=<id>` |
 | `posts create` | `GET channels?…&mine=true` (the sign-in must be the profile's channel; not on a dry run), `POST /upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,paidProductPlacementDetails&notifySubscribers=…`, then `PUT <session>` pieces, then `GET videos?id=` |
 | `comments list` | `GET commentThreads?part=snippet,replies&videoId=<id>&maxResults=100&textFormat=plainText&order=time`, and `GET comments?part=snippet&parentId=<thread>` for a thread with more replies than were sent |
@@ -182,3 +183,9 @@ choice on upload (`--privacy` or `--publish-at` is required; there is no
 default), to label held-for-review comments, and not to keep API data
 beyond 30 days without refreshing it (the CLI keeps none; the upload ledger
 holds the file's hash, the title it was given and the video id).
+
+## Editing descriptions
+
+A PUT to videos with part=snippet replaces the snippet. Carry forward the
+title, category, tags and language settings. Check channel ownership and
+compare writable fields on a fresh read. A failed read does not undo a PUT.

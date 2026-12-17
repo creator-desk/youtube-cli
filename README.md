@@ -96,6 +96,8 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 | `accounts list` | The channel as a `social/v1` account | `account-list/v1` |
 | `posts create <VIDEO> --caption …` | Upload a video, now or scheduled | `post-create/v1` |
 | `posts list [--limit N] [--since D] [--until D]` | The channel's videos, newest first, with counts | `post-list/v1` |
+| `setup-check` | Saved setup steps and the next action | `setup-check/v1` |
+| `posts edit <ID> --description …` | Replace the description | `post-update/v1` |
 | `posts get <ID>` | One video with its counts | `post/v1` |
 | `posts uploads` | The local upload ledger | `upload-list/v1` |
 | `posts recover <STORAGE_NAME>` | Take over an upload ledger no profile has | `upload-ledger-recovered/v1` |
@@ -112,9 +114,9 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 Every command but `profiles`, `quota`, `config`, `auth set-client` and
 the standard ones takes the required `--profile <NAME>` (Profiles, above).
 Every command takes `--json` and prints one JSON document. Every write
-(`posts create`, `comments reply`, `channel set`, `posts forget`, `api` with
+(`posts create`, `posts edit`, `comments reply`, `channel set`, `posts forget`, `api` with
 a method other than GET) asks first, takes `--force` to skip the question,
-and exits 6 when it cannot ask. `posts create`, `comments reply`, `channel
+and exits 6 when it cannot ask. `posts edit`, `posts create`, `comments reply`, `channel
 set` and `posts forget` take `--dry-run`. Exit codes: 0 ok, 1 other, 2 usage, 3 auth, 4 not found,
 5 upstream (YouTube, the network, the quota) or the config lock still held
 after 10 seconds (the config was not changed; run it again), 6 confirmation required.
@@ -288,6 +290,12 @@ The `social/v1` profile. Every document reads back through
 | `post-create/v1` | `platform`, `id`, `url`, `status` (`scheduled`, `private`, `published`, `processing` or `dry_run`), `dry_run`, `scheduled_at`, `caption`, `video`; YouTube adds `title`, `privacy`, `visibility`, `upload_status`, `resumed`, `verified`, `sha256`, `ownerless_uploads` (not on a dry run: earlier uploads of the file, in ledgers no profile has, that name no channel; each has `storage_name` and, if it finished, `video_id`; normally empty) |
 | `account/v1`, the items of `account-list/v1` | `platform`, `id`, `name`, `handle`, `url`, `followers`, `following`, `posts`; YouTube adds `views` |
 
+`posts edit` prints `post-update/v1` with the video `id`, the requested
+`description`, and the original description in `before` when supplied by
+YouTube. An absent description compares equal to empty text, so clearing it sends no update. The boolean `changed` compares the two even on a preview.
+A preview has `dry_run` true and `verified` false. A successful edit or an
+unchanged value has `dry_run` false and `verified` true.
+
 `channel set` prints `channel-update/v1`, which is this CLI's own and not part
 of `social/v1`: `channel_id`, `title`, `url`, `status` (`dry_run`,
 `unchanged` or `updated`), `dry_run`, `changed`, `before` and `after`
@@ -368,3 +376,19 @@ reaches Google. See [AGENTS.md](AGENTS.md) and [docs/api.md](docs/api.md).
 
 Copyright (C) 2026 Caleb Piekstra. Licensed under the GNU Affero General
 Public License, version 3 only (AGPL-3.0-only); see LICENSE.
+
+## Check setup
+
+Run `youtube --profile <NAME> setup-check --json` for a read-only
+`setup-check/v1` report. Each step has an id, a done flag (null means unknown), an optional flag and an action. The first unfinished required step supplies `next_id` and `next`. Saved sign-in evidence
+does not prove current access. Both next fields are null when the client ID,
+saved channel and recorded scopes are present. The check reads neither the
+vault nor Google. Use `youtube --profile <NAME> auth status --check` for a live check.
+
+Preview a replacement description with
+`youtube --profile <NAME> posts edit <ID> --description "New text" --dry-run`.
+Preview needs a sign-in and reads the video to check ownership. If the
+description differs, omit `--dry-run` to confirm, apply and verify the change.
+An unchanged description needs only the initial read. A noninteractive edit
+requires `--force` or `--dry-run` even when the description matches. Use
+`--force` to skip confirmation. After confirmation a fresh read checks for a concurrent description change. If one occurred, the CLI exits 2 before writing. Preview again before retrying.

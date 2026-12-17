@@ -25,6 +25,18 @@ const CATEGORY_INVALID: Reason = Reason::Provider("category_invalid");
 
 pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
     match cmd {
+        PostsCmd::Edit {
+            id,
+            description,
+            dry_run,
+            force,
+        } => {
+            let doc = edit(ctx, id, description, *dry_run, *force, &transport()?)?;
+            output::emit(ctx.json(), "post-update", doc, |v| {
+                output::kv(&edit_display(v), 0)
+            });
+            Ok(())
+        }
         PostsCmd::Create(a) => create(ctx, a, &transport()?),
         PostsCmd::List(a) => list(ctx, a, &transport()?),
         PostsCmd::Get { id } => get(ctx, id, &transport()?),
@@ -981,4 +993,154 @@ pub fn forget(ctx: &Ctx, sha: &str, dry_run: bool, force: bool) -> Result<(), Cl
         )
     });
     Ok(())
+}
+
+fn replacement(video: &Value, channel: &str, description: &str) -> Result<Value, CliError> {
+    let old = &video["snippet"];
+    if old["channelId"].as_str() != Some(channel) {
+        return Err(CliError::Usage(
+            "Video does not belong to this channel".into(),
+        ));
+    }
+    let mut snippet = json!({"description":description});
+    for key in [
+        "title",
+        "categoryId",
+        "tags",
+        "defaultLanguage",
+        "defaultAudioLanguage",
+    ] {
+        if let Some(value) = old.get(key) {
+            snippet[key] = value.clone();
+        }
+    }
+    if !snippet["title"].is_string() || !snippet["categoryId"].is_string() {
+        return Err(CliError::Upstream("Incomplete video snippet".into()));
+    }
+    Ok(json!({"id":video["id"],"snippet":snippet}))
+}
+
+fn edit_display(doc: &Value) -> Value {
+    let mut shown = doc.clone();
+    for key in ["before", "description"] {
+        if let Some(text) = doc[key].as_str() {
+            shown[key] = Value::String(format!("{text:?}"));
+        }
+    }
+    shown
+}
+
+#[test]
+fn terminal_preview_keeps_controls_out_of_both_descriptions() {
+    let value = json!({"before":"old\u{1b}","description":"new\u{1b}"});
+    let shown = edit_display(&value);
+    for key in ["before", "description"] {
+        assert!(!shown[key].as_str().unwrap().contains('\u{1b}'));
+        assert!(value[key].as_str().unwrap().contains('\u{1b}'));
+    }
+}
+
+fn edit_prompt(id: &str, channel: &str, description: &str) -> String {
+    format!("Replace the description of video {id} on channel {channel} with {description:?}")
+}
+
+#[test]
+fn preview_escapes_control_characters() {
+    let prompt = edit_prompt("video", "channel", "First\nSecond\u{1b}");
+    assert!(prompt.contains(r"First\nSecond\u{1b}"));
+}
+
+fn saved_description(video: &Value) -> &str {
+    video["snippet"]["description"].as_str().unwrap_or_default()
+}
+
+pub fn edit<T: Transport>(
+    ctx: &Ctx,
+    id: &str,
+    description: &str,
+    dry_run: bool,
+    force: bool,
+    t: &T,
+) -> Result<Value, CliError> {
+    check_id("video", id)?;
+    if description.len() > 5000 || description.contains(['<', '>']) {
+        return Err(CliError::Usage(
+            "Use at most 5000 bytes without angle brackets".into(),
+        ));
+    }
+    let channel = ctx.channel()?;
+    confirm::require_confirmable(
+        force || dry_run,
+        ctx.common.interactive(),
+        "Change the video description",
+    )?;
+    let session = ctx.session(t)?;
+    let read = || {
+        youtube::videos(&session, &[id.to_owned()])?
+            .pop()
+            .ok_or_else(|| CliError::NotFound(format!("Missing video {id}")))
+    };
+    let video = read()?;
+    replacement(&video, &channel.id, description)?;
+    let before = &video["snippet"]["description"];
+    let changed = saved_description(&video) != description;
+    if changed && !dry_run {
+        confirm::confirm(force, &edit_prompt(id, &channel.id, description))?;
+        ctx.check_channel(
+            &youtube::channel_info(&youtube::my_channel_item(&session)?)?.id,
+            &channel.id,
+        )?;
+        // Confirmation can take time. Keep the latest metadata and refuse a competing edit.
+        let current = read()?;
+        let body = replacement(&current, &channel.id, description)?;
+        if saved_description(&current) != saved_description(&video) {
+            return Err(CliError::Usage(
+                "The description changed. Preview it again before editing".into(),
+            ));
+        }
+        if let Err(e) = session.write("PUT", "videos", &[("part", "snippet".into())], &body) {
+            if !super::channel::may_have_landed(&e) {
+                return Err(e);
+            }
+        }
+        let mut verified = false;
+        for wait in std::iter::once(0).chain(super::channel::READ_BACK_WAITS) {
+            if wait > 0 {
+                (ctx.sleep)(std::time::Duration::from_secs(wait));
+            }
+            match read() {
+                Ok(after)
+                    if saved_description(&after) == description
+                        && replacement(&after, &channel.id, description).as_ref().ok()
+                            == Some(&body) =>
+                {
+                    verified = true;
+                    break;
+                }
+                Err(e) if !super::channel::may_have_landed(&e) => break,
+                _ => {}
+            }
+        }
+        if !verified {
+            let inspect = ctx.profile()?.command(&format!("posts get {id} --json"));
+            return Err(CliError::Upstream(format!(
+                "Could not verify the update. Run `{inspect}` before retrying"
+            )));
+        }
+    }
+    let mut result = json!({"id":id,"description":description,"dry_run":dry_run,"changed":changed,"verified":!dry_run});
+    if let Some(old) = before.as_str() {
+        result["before"] = old.into();
+    }
+    Ok(result)
+}
+
+#[test]
+fn edit_preserves_writable_metadata_only() {
+    let video = json!({"id":"sample","snippet":{"channelId":"ours","title":"Title","categoryId":"22","tags":["sample"],"defaultLanguage":"en","localized":{},"description":"old"}});
+    assert!(replacement(&video, "other", "new").is_err());
+    assert_eq!(
+        replacement(&video, "ours", "new").unwrap(),
+        json!({"id":"sample","snippet":{"title":"Title","categoryId":"22","tags":["sample"],"defaultLanguage":"en","description":"new"}})
+    );
 }

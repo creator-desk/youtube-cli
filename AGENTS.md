@@ -18,6 +18,7 @@ storage names since v0.53.0).
 | `src/commands/profiles.rs` | `profiles list\|add\|rename\|remove\|adopt\|leftovers` over cli-common's command: where a profile's entries are, and the sign-in kept before profiles (the vault entry `signin`, which `adopt` names). |
 | `src/commands/*.rs` | One module per command group. `mod.rs` holds `Ctx`, with the `ProfileUse` (`--profile`) every account command requires first; `Ctx` also holds the config, the vault, the refresh lock, the browser opener, the wait between tries, the piece size. Each command builds its document in a `*_doc` function and prints it separately, so the tests read the document. |
 | `src/google.rs` | Google's endpoints, the two scopes, quota constants, addresses. |
+| `src/commands/check.rs` | Offline setup evidence and next step |
 | `src/config.rs` | The client id, the channel, defaults for new posts, and endpoint overrides (tests; only Google's https hosts or this machine). |
 | `src/vault.rs` | The vault behind a trait (memory in tests) and its entry names. |
 | `src/session.rs` | `Session`: the access token, renewal under the lock, retries, paging, and YouTube's errors mapped to exit codes. |

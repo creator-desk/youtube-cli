@@ -2634,3 +2634,79 @@ fn printed_commands_name_the_profile_and_remove_a_damaged_record() {
     posts::forget(&ctx, &sha, false, true).unwrap();
     assert!(!vault.contains(&format!("{UPLOADS_PREFIX}{sha}")).unwrap());
 }
+
+#[test]
+fn edit_previews_then_updates_once_and_verifies() {
+    let dir = temp_dir();
+    let (ctx, _) = signed_in(&dir);
+    let g = FakeGoogle::new();
+    let edit = |dry, force| posts::edit(&ctx, "vid00000002", "New description", dry, force, &g);
+    assert_eq!(edit(false, false).unwrap_err().exit_code(), 6);
+    assert_eq!(edit(true, false).unwrap()["verified"], false);
+    assert_eq!(g.count("PUT", "/videos"), 0);
+    assert_eq!(edit(false, true).unwrap()["verified"], true);
+    assert_eq!(g.count("GET", "/videos"), 4);
+    assert_eq!(edit(false, true).unwrap()["changed"], false);
+    assert_eq!(g.count("PUT", "/videos"), 1);
+}
+
+#[test]
+fn video_edits_verify_uncertain_results_and_preserve_the_snippet() {
+    let dir = temp_dir();
+    let (ctx, _) = signed_in(&dir);
+    for stale in [1, 3] {
+        let g = FakeGoogle::new();
+        {
+            let mut st = g.state.borrow_mut();
+            st.stale_video_reads = stale;
+            st.lose_video_response = stale == 1;
+            st.videos[0]["snippet"]["tags"] = serde_json::json!(["scene"]);
+            st.videos[0]["snippet"]["defaultLanguage"] = serde_json::json!("en");
+        }
+        let result = posts::edit(&ctx, "vid00000002", "New", false, true, &g);
+        if stale == 1 {
+            assert_eq!(result.unwrap()["verified"], true);
+        } else {
+            let e = result.unwrap_err();
+            assert_eq!(e.exit_code(), 5);
+            assert!(e
+                .message()
+                .contains("--profile work posts get vid00000002 --json"));
+        }
+        assert_eq!(g.count("PUT", "/videos"), 1);
+        let st = g.state.borrow();
+        assert_eq!(st.videos[0]["snippet"]["tags"][0], "scene");
+        assert_eq!(st.videos[0]["snippet"]["defaultLanguage"], "en");
+    }
+    let g = FakeGoogle::new();
+    g.state.borrow_mut().competing_tags = true;
+    posts::edit(&ctx, "vid00000002", "Changed", false, true, &g).unwrap();
+    assert_eq!(g.state.borrow().videos[0]["snippet"]["tags"][0], "newer");
+    let g = FakeGoogle::new();
+    g.state.borrow_mut().competing_description = true;
+    assert!(posts::edit(&ctx, "vid00000002", "New", false, true, &g).is_err());
+    assert_eq!(g.count("PUT", "/videos"), 0);
+}
+
+#[test]
+fn edit_preview_omits_an_absent_description() {
+    let dir = temp_dir();
+    let (ctx, _) = signed_in(&dir);
+    let g = FakeGoogle::new();
+    g.state.borrow_mut().videos[0]["snippet"]
+        .as_object_mut()
+        .unwrap()
+        .remove("description");
+    let doc = posts::edit(&ctx, "vid00000002", "New", true, false, &g).unwrap();
+    assert!(doc.get("before").is_none());
+    let clear = posts::edit(&ctx, "vid00000002", "", false, true, &g).unwrap();
+    assert_eq!(clear["changed"], false);
+    assert_eq!(clear["verified"], true);
+    assert!(clear.get("before").is_none());
+    assert_eq!(g.count("PUT", "/videos"), 0);
+    posts::edit(&ctx, "vid00000002", "New", false, true, &g).unwrap();
+    let cleared = posts::edit(&ctx, "vid00000002", "", false, true, &g).unwrap();
+    assert_eq!(cleared["verified"], true);
+    assert_eq!(cleared["before"], "New");
+    assert_eq!(g.count("PUT", "/videos"), 2);
+}
