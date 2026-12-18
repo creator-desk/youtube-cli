@@ -21,7 +21,7 @@ name = "youtube"
 path = "src/main.rs"
 
 [dependencies]
-pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0", features = ["reqwest", "lock"] }
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0", features = ["reqwest", "lock"] }
 pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
 pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
 pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
