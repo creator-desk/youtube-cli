@@ -155,15 +155,13 @@ pub fn schedule<T: Transport>(
                     "Video settings changed. Preview again".into(),
                 ));
             }
-            // Confirmation, lock contention and reads can outlive a short lead time.
-
             let body = json!({"id":id,"status":status});
             marker.reserve()?;
-            if let Err(e) = check_lead(deadline, (ctx.now)()) {
-                marker.clear()?;
-                return Err(e);
-            }
-            if let Err(e) = s.write("PUT", "videos", &[("part", "status".into())], &body) {
+            if let Err(e) =
+                s.write_checked("PUT", "videos", &[("part", "status".into())], &body, || {
+                    check_lead(deadline, (ctx.now)())
+                })
+            {
                 if !may_have_landed(&e) {
                     marker.clear()?;
                     return Err(e);

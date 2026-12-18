@@ -3260,3 +3260,41 @@ fn a_last_minute_schedule_can_be_reconciled_but_never_written() {
             .extension()
             .is_some_and(|v| v == "pending")));
 }
+
+#[test]
+fn a_slow_renewal_cannot_replay_a_schedule_too_late() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RENEWED: AtomicBool = AtomicBool::new(false);
+    struct SlowRenewal(FakeGoogle);
+    impl Transport for SlowRenewal {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, CliError> {
+            if request.method == "PUT" && self.0.count("PUT", "/videos") == 0 {
+                self.0.state.borrow_mut().refuse_next = true;
+            }
+            if request.url.ends_with("/token") {
+                RENEWED.store(true, Ordering::SeqCst);
+            }
+            self.0.send(request).await
+        }
+    }
+    let g = SlowRenewal(staged_google());
+    let (mut ctx, _) = signed_in(&temp_dir());
+    ctx.now = || {
+        let clock = if RENEWED.load(Ordering::SeqCst) {
+            "2099-02-01T12:59:01Z"
+        } else {
+            "2099-02-01T12:58:59Z"
+        };
+        clock.parse().unwrap()
+    };
+    let run = |at| youtube::commands::release::schedule(&ctx, "vid00000002", at, false, true, &g);
+    assert_eq!(run("2099-02-01T13:00:00Z").unwrap_err().exit_code(), 2);
+    assert!(RENEWED.load(Ordering::SeqCst));
+    assert_eq!(g.0.count("PUT", "/videos"), 1);
+    assert!(g.0.state.borrow().videos[0]["status"]
+        .get("publishAt")
+        .is_none());
+    // The only dispatched request was rejected, so a later proposal is safe.
+    assert_eq!(run("2099-02-01T14:00:00Z").unwrap()["verified"], true);
+    assert_eq!(g.0.count("PUT", "/videos"), 2);
+}

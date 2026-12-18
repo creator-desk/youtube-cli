@@ -246,6 +246,15 @@ impl<'a, T: Transport> Session<'a, T> {
         retry: bool,
         build: impl Fn() -> HttpRequest,
     ) -> Result<HttpResponse, CliError> {
+        self.send_checked(retry, build, || Ok(()))
+    }
+
+    fn send_checked(
+        &self,
+        retry: bool,
+        build: impl Fn() -> HttpRequest,
+        before_send: impl Fn() -> Result<(), CliError>,
+    ) -> Result<HttpResponse, CliError> {
         let mut renewed = false;
         let mut attempt = 0;
         loop {
@@ -255,6 +264,9 @@ impl<'a, T: Transport> Session<'a, T> {
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Accept", "application/json")
                 .user_agent(BIN, env!("CARGO_PKG_VERSION"));
+            // A token read or renewal can outlive a time-sensitive request.
+            // Check every attempt immediately before handing it to the transport.
+            before_send()?;
             let resp = match block_on(self.transport.send(req)) {
                 Ok(r) => r,
                 Err(_) if retry && attempt < ATTEMPTS => {
@@ -321,14 +333,29 @@ impl<'a, T: Transport> Session<'a, T> {
         query: &[(&str, String)],
         body: &Value,
     ) -> Result<Value, CliError> {
+        self.write_checked(method, path, query, body, || Ok(()))
+    }
+
+    pub(crate) fn write_checked(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, String)],
+        body: &Value,
+        before_send: impl Fn() -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
         let url = self.url(path);
         let text = body.to_string();
-        let resp = self.send(false, || {
-            HttpRequest::new(method, url.clone())
-                .query(query)
-                .header("Content-Type", "application/json")
-                .body(text.clone())
-        })?;
+        let resp = self.send_checked(
+            false,
+            || {
+                HttpRequest::new(method, url.clone())
+                    .query(query)
+                    .header("Content-Type", "application/json")
+                    .body(text.clone())
+            },
+            before_send,
+        )?;
         parse(&resp)
     }
 

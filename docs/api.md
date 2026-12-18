@@ -220,6 +220,9 @@ Before a write they check the video again.
   Preserve `license`, `embeddable` and `publicStatsViewable` explicitly. Omit
   `selfDeclaredMadeForKids` and `containsSyntheticMedia` so YouTube retains them.
   Read back the time and visible settings, even after an uncertain result.
+  Check the one-minute lead time just before each dispatch, including
+  after renewing access on a 401. An existing matching time can still be
+  verified during the final minute without sending a new update.
   YouTube may refuse scheduling a previously published video.
 - [thumbnails.set](https://developers.google.com/youtube/data/reference/rest/v3/thumbnails/set)
   receives the image bytes at the upload endpoint with `uploadType=media`,
