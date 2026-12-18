@@ -27,6 +27,13 @@ pub fn run<T: Transport>(ctx: &Ctx, cmd: &StudioCmd, t: &T) -> Result<(), CliErr
     Ok(())
 }
 
+fn compact(mut value: Value) -> Value {
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|_, v| !v.is_null() && !v.as_object().is_some_and(|o| o.is_empty()));
+    }
+    value
+}
+
 pub fn channel_doc<T: Transport>(ctx: &Ctx, t: &T) -> Result<Value, CliError> {
     let channel = ctx.channel()?;
     let s = ctx.session(t)?;
@@ -36,7 +43,7 @@ pub fn channel_doc<T: Transport>(ctx: &Ctx, t: &T) -> Result<Value, CliError> {
         .ok_or_else(|| CliError::Upstream("Missing channel ID".into()))?;
     ctx.check_channel(id, &channel.id)?;
     let access = &resource["status"]["longUploadsStatus"];
-    Ok(json!({
+    Ok(compact(json!({
         "channel_id": id,
         "title": resource["snippet"]["title"],
         "long_uploads_status": access,
@@ -47,7 +54,7 @@ pub fn channel_doc<T: Transport>(ctx: &Ctx, t: &T) -> Result<Value, CliError> {
         },
         "verification_url": (access == "eligible").then_some("https://www.youtube.com/verify"),
         "studio_url": format!("https://studio.youtube.com/channel/{id}"),
-    }))
+    })))
 }
 
 // The dry run contains a local path. Never follow it. Hash only the
@@ -81,10 +88,10 @@ fn evidence(ctx: &Ctx, id: &str, channel: &str, request: &Value) -> Result<Value
         None if !unreadable.is_empty() => "ledger_incomplete",
         None => "unavailable",
     };
-    Ok(json!({
+    Ok(compact(json!({
         "metadata_digest": result,
         "synthetic_media_submitted": (result == "matched").then_some(&request["status"]["containsSyntheticMedia"]),
-    }))
+    })))
 }
 
 pub fn check_doc<T: Transport>(
@@ -125,26 +132,32 @@ pub fn check_doc<T: Transport>(
         .as_ref()
         .map(|r| evidence(ctx, id, &channel.id, r))
         .transpose()?;
-    Ok(json!({
+    let progress = &p["processingProgress"];
+    let mut report = compact(json!({
         "id":id, "channel_id":channel.id, "title":v["snippet"]["title"],
         "visibility":s["privacyStatus"], "scheduled_at":s["publishAt"],
         "made_for_kids":s["madeForKids"], "self_declared_made_for_kids":s["selfDeclaredMadeForKids"],
         "upload_status":s["uploadStatus"], "failure_reason":s["failureReason"],
         "rejection_reason":s["rejectionReason"],
         "processing_status":p["processingStatus"], "processing_failure":p["processingFailureReason"],
-        "processing_progress":p["processingProgress"],
+        "processing_progress":compact(json!({
+          "parts_total":youtube::count(&progress["partsTotal"]),
+          "parts_processed":youtube::count(&progress["partsProcessed"]),
+          "time_left_ms":youtube::count(&progress["timeLeftMs"]),
+        })),
         "processing_errors":v["suggestions"]["processingErrors"],
         "processing_warnings":v["suggestions"]["processingWarnings"],
         "duration":v["contentDetails"]["duration"], "definition":v["contentDetails"]["definition"],
         "region_restriction":v["contentDetails"]["regionRestriction"],
-        "source": {
+        "source": compact(json!({
             "width":stream["widthPixels"], "height":stream["heightPixels"],
             "audio_channels":media["audioStreams"][0]["channelCount"],
             "bytes":youtube::count(&media["fileSize"]),
-        },
-        "upload_evidence":proof,
+        })),
         "manual_checks":["Copyright claims in Studio under Restrictions","Current altered or synthetic content disclosure","Player quality and sound"],
         "studio_url":format!("https://studio.youtube.com/video/{id}/edit"),
         "watch_url":google::watch_url(id,false),
-    }))
+    }));
+    report["upload_evidence"] = json!(proof);
+    Ok(report)
 }

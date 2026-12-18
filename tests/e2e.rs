@@ -2733,7 +2733,7 @@ fn studio_checks_channel_and_owner_before_reporting() {
         let mut st = g.state.borrow_mut();
         let v = &mut st.videos[0];
         v["fileDetails"] = json!({"fileSize":"4567","videoStreams":[{"widthPixels":1920,"heightPixels":1080}],"audioStreams":[{"channelCount":2}]});
-        v["processingDetails"] = json!({"processingStatus":"processing"});
+        v["processingDetails"] = json!({"processingStatus":"processing","processingProgress":{"partsTotal":"12","partsProcessed":"2","timeLeftMs":"456"}});
         v["status"]["privacyStatus"] = json!("private");
         v["status"]["publishAt"] = json!("2099-01-01T00:00:00Z");
         v["suggestions"] = json!({"processingWarnings":["audioCodec"]});
@@ -2746,7 +2746,12 @@ fn studio_checks_channel_and_owner_before_reporting() {
     assert_eq!(report["source"]["audio_channels"], 2);
     assert_eq!(report["source"]["bytes"], 4567);
     assert_eq!(report["processing_warnings"][0], "audioCodec");
-    assert!(report["upload_evidence"].is_null());
+    assert_eq!(report.get("upload_evidence"), Some(&Value::Null));
+    assert!(report.get("failure_reason").is_none());
+    assert_eq!(
+        report["processing_progress"],
+        json!({"parts_total":12,"parts_processed":2,"time_left_ms":456})
+    );
     assert_eq!(report["manual_checks"].as_array().unwrap().len(), 3);
     assert_eq!(
         report["studio_url"],
@@ -2803,7 +2808,7 @@ fn studio_only_reports_a_submission_with_matching_upload_metadata() {
     draft["request"]["status"]["containsSyntheticMedia"] = Value::Bool(false);
     std::fs::write(&path, draft.to_string()).unwrap();
     assert_eq!(proof(id)["metadata_digest"], "mismatch");
-    assert!(proof(id)["synthetic_media_submitted"].is_null());
+    assert!(proof(id).get("synthetic_media_submitted").is_none());
 }
 
 #[test]
@@ -2844,11 +2849,12 @@ fn title_edits_preserve_other_fields_and_refuse_competing_edits() {
     let preview = edit(title, None, true, false).unwrap();
     assert_eq!(preview["previous_title"], "Test short two");
     assert_eq!(preview["title"], "New title");
-    assert!(preview.get("description").is_none());
+    assert!(preview["description"].is_string());
     assert_eq!(g.count("PUT", "/videos"), 0);
     g.state.borrow_mut().competing_description = true;
     let changed = edit(title, None, false, true).unwrap();
     assert_eq!(changed["verified"], true);
+    assert_eq!(changed["description"], "Changed elsewhere");
     let saved = g.state.borrow().videos[0].clone();
     assert_eq!(saved["snippet"]["description"], "Changed elsewhere");
     assert_eq!(saved["snippet"]["title"], "New title");
@@ -2870,4 +2876,63 @@ fn title_edits_preserve_other_fields_and_refuse_competing_edits() {
     assert_eq!(both["description"], "Both");
     assert_eq!(both["verified"], true);
     assert_eq!(g.count("PUT", "/videos"), 2);
+}
+
+#[test]
+fn concurrent_edits_keep_both_changes() {
+    use std::sync::{Barrier, Mutex};
+    struct Writer<'a> {
+        google: &'a Mutex<FakeGoogle>,
+        initial: &'a Barrier,
+        reads: std::cell::Cell<u32>,
+    }
+    impl Transport for Writer<'_> {
+        async fn send(&self, req: HttpRequest) -> Result<HttpResponse, CliError> {
+            let answer = self.google.lock().unwrap().answer(&req);
+            if req.method == "GET" && req.url.contains("/videos?") {
+                self.reads.set(self.reads.get() + 1);
+                // Both callers saw the same original. Delay the first write
+                // so a second unlocked refresh would race it.
+                match self.reads.get() {
+                    1 => {
+                        self.initial.wait();
+                    }
+                    2 => std::thread::sleep(std::time::Duration::from_millis(50)),
+                    _ => {}
+                }
+            }
+            answer
+        }
+    }
+    let google = Mutex::new(FakeGoogle::new());
+    let initial = Barrier::new(2);
+    let dir = temp_dir();
+    std::thread::scope(|scope| {
+        for (title, description) in [(Some("New title"), None), (None, Some("New description"))] {
+            let client = Writer {
+                google: &google,
+                initial: &initial,
+                reads: 0.into(),
+            };
+            let lock = dir.join("refresh.lock");
+            scope.spawn(move || {
+                let (mut ctx, _) = signed_in(&temp_dir());
+                ctx.lock = pk_cli_auth::refresh_lock::RefreshLock::at(lock);
+                posts::edit_fields(
+                    &ctx,
+                    "vid00000002",
+                    title,
+                    description,
+                    false,
+                    true,
+                    &client,
+                )
+                .unwrap();
+                assert_eq!(client.reads.get(), 3);
+            });
+        }
+    });
+    let snippet = google.into_inner().unwrap().state.into_inner().videos[0]["snippet"].clone();
+    assert_eq!(snippet["title"], "New title");
+    assert_eq!(snippet["description"], "New description");
 }

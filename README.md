@@ -323,10 +323,23 @@ The `social/v1` profile. Every document reads back through
 | `post-create/v1` | `platform`, `id`, `url`, `status` (`scheduled`, `private`, `published`, `processing` or `dry_run`), `dry_run`, `scheduled_at`, `caption`, `video`; YouTube adds `title`, `privacy`, `visibility`, `upload_status`, `resumed`, `verified`, `sha256`, `ownerless_uploads` (not on a dry run: earlier uploads of the file, in ledgers no profile has, that name no channel; each has `storage_name` and, if it finished, `video_id`; normally empty) |
 | `account/v1`, the items of `account-list/v1` | `platform`, `id`, `name`, `handle`, `url`, `followers`, `following`, `posts`; YouTube adds `views` |
 
-`posts edit` prints `post-update/v1` with the video `id`, the requested
-`title` and/or `description`, the previous title in `previous_title` for a
-title edit, and the original description in `before` for a description edit
-when supplied by YouTube. An absent description compares equal to empty text, so clearing it sends no update. The boolean `changed` compares the two even on a preview.
+`studio-channel/v1` reports the channel ID, title, long upload status and
+Studio URL. It includes eligibility and a verification link when known and applicable.
+`studio-check/v1` reports ownership, visibility, upload and processing status,
+source dimensions, audio channels, file size, Studio and watch links and manual
+checks. Optional fields are omitted when unknown. Processing progress uses
+`parts_total`, `parts_processed` and `time_left_ms` when available.
+Without `--draft`, `upload_evidence` is null. Otherwise its `metadata_digest`
+is `matched`, `mismatch`, `ledger_incomplete` or `unavailable`. Only a match
+includes `synthetic_media_submitted`. That flag describes the upload request.
+Check the current setting and any copyright claims in Studio.
+
+`posts edit` prints `post-update/v1` with the video `id` and resulting
+`description`, including the preserved text on a title-only edit. A title
+edit includes `title` and `previous_title`. A description edit includes
+`before` when YouTube supplied a description. Missing descriptions compare
+equal to empty text. If any requested field differs, `changed` is true,
+including on a preview.
 A preview has `dry_run` true and `verified` false. A successful edit or an
 unchanged value has `dry_run` false and `verified` true.
 
@@ -429,8 +442,12 @@ youtube --profile work posts edit vid00000002 --title "Evening" --description "D
 ```
 
 Omit an option to keep that field. Use `--description ""` to clear the
-description. An empty title is invalid. A preview checks ownership.
+description. Titles are trimmed before comparison, preview and update.
+Use 1–100 characters with no angle brackets. A preview checks ownership.
 Omit `--dry-run` to confirm and apply a change. Noninteractive edits require
 `--force` or `--dry-run` even when the values match. After confirmation the
 CLI refreshes untouched fields. A concurrent change to a requested field
-stops the edit with exit 2. Preview again before retrying.
+stops the edit with exit 2. Preview again before retrying. The CLI locks
+each channel and video pair locally from the final read through verification.
+Studio, other computers and older CLI versions can still change the video
+between the last read and the update. Avoid simultaneous external edits.

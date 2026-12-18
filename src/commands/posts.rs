@@ -1081,6 +1081,19 @@ pub fn edit<T: Transport>(
     edit_fields(ctx, id, None, Some(description), dry_run, force, t)
 }
 
+// Share the lock across profiles and config overrides, independently of
+// the token lock a request may need while the edit is in progress.
+pub(super) fn video_lock(
+    ctx: &Ctx,
+    channel: &str,
+    id: &str,
+) -> pk_cli_auth::refresh_lock::RefreshLock {
+    let key = ledger::sha256_text(&format!("{channel}/{id}"));
+    pk_cli_auth::refresh_lock::RefreshLock::at(
+        ctx.lock.path().with_file_name(format!("video-{key}.lock")),
+    )
+}
+
 pub fn edit_fields<T: Transport>(
     ctx: &Ctx,
     id: &str,
@@ -1121,52 +1134,57 @@ pub fn edit_fields<T: Transport>(
     let old_title = &video["snippet"]["title"];
     let changed = description.is_some_and(|d| saved_description(&video) != d)
         || title.is_some_and(|t| old_title != t);
+    let mut final_description = saved_description(&video).to_owned();
     if changed && !dry_run {
         confirm::confirm(force, &edit_prompt(id, &channel.id, title, description))?;
         ctx.check_channel(
             &youtube::channel_info(&youtube::my_channel_item(&session)?)?.id,
             &channel.id,
         )?;
-        // Refresh untouched fields after confirmation. Refuse to overwrite a
-        // competing change to either field the caller actually supplied.
-        let mut body = current_snippet(&read()?)?;
-        for (key, value) in [("title", title), ("description", description)] {
-            if let Some(text) = value {
-                if body["snippet"][key] != original["snippet"][key] {
-                    return Err(CliError::Usage(format!(
-                        "The {key} changed. Preview it again before editing"
-                    )));
+        video_lock(ctx, &channel.id, id).hold(|| {
+            // Refresh untouched fields after confirmation. Refuse to overwrite a
+            // competing change to either field the caller actually supplied.
+            let mut body = current_snippet(&read()?)?;
+            for (key, value) in [("title", title), ("description", description)] {
+                if let Some(text) = value {
+                    if body["snippet"][key] != original["snippet"][key] {
+                        return Err(CliError::Usage(format!(
+                            "The {key} changed. Preview it again before editing"
+                        )));
+                    }
+                    body["snippet"][key] = json!(text);
                 }
-                body["snippet"][key] = json!(text);
             }
-        }
-        if let Err(e) = session.write("PUT", "videos", &[("part", "snippet".into())], &body) {
-            if !super::channel::may_have_landed(&e) {
-                return Err(e);
-            }
-        }
-        let mut verified = false;
-        for wait in std::iter::once(0).chain(super::channel::READ_BACK_WAITS) {
-            if wait > 0 {
-                (ctx.sleep)(std::time::Duration::from_secs(wait));
-            }
-            match read() {
-                Ok(after) if current_snippet(&after).as_ref().ok() == Some(&body) => {
-                    verified = true;
-                    break;
+            if let Err(e) = session.write("PUT", "videos", &[("part", "snippet".into())], &body) {
+                if !super::channel::may_have_landed(&e) {
+                    return Err(e);
                 }
-                Err(e) if !super::channel::may_have_landed(&e) => break,
-                _ => {}
             }
-        }
-        if !verified {
-            let inspect = ctx.profile()?.command(&format!("posts get {id} --json"));
-            return Err(CliError::Upstream(format!(
-                "Could not verify the update. Run `{inspect}` before retrying"
-            )));
-        }
+            let mut verified = false;
+            for wait in std::iter::once(0).chain(super::channel::READ_BACK_WAITS) {
+                if wait > 0 {
+                    (ctx.sleep)(std::time::Duration::from_secs(wait));
+                }
+                match read() {
+                    Ok(after) if current_snippet(&after).as_ref().ok() == Some(&body) => {
+                        final_description = saved_description(&after).to_owned();
+                        verified = true;
+                        break;
+                    }
+                    Err(e) if !super::channel::may_have_landed(&e) => break,
+                    _ => {}
+                }
+            }
+            if !verified {
+                let inspect = ctx.profile()?.command(&format!("posts get {id} --json"));
+                return Err(CliError::Upstream(format!(
+                    "Could not verify the update. Run `{inspect}` before retrying"
+                )));
+            }
+            Ok(())
+        })?;
     }
-    let mut result = json!({"id":id,"dry_run":dry_run,"changed":changed,"verified":!dry_run});
+    let mut result = json!({"description":final_description,"id":id,"dry_run":dry_run,"changed":changed,"verified":!dry_run});
     if let Some(d) = description {
         result["description"] = json!(d);
         if let Some(old) = before.as_str() {

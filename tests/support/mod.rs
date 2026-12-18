@@ -151,7 +151,7 @@ impl FakeGoogle {
         self.state.borrow().requests.len()
     }
 
-    fn answer(&self, req: &HttpRequest) -> Result<HttpResponse, CliError> {
+    pub fn answer(&self, req: &HttpRequest) -> Result<HttpResponse, CliError> {
         let (path, query) = split(&req.url);
         let bearer = req
             .header_value("authorization")
