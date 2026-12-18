@@ -648,6 +648,7 @@ pub fn ctx(dir: &Path) -> (Ctx, Arc<MemoryVault>) {
         lock: RefreshLock::at(dir.join("refresh.lock")),
         open: Box::new(|_: &str| false),
         sleep: |_| {},
+        now: jiff::Timestamp::now,
         piece: 256 * 1024,
     };
     (ctx, vault)

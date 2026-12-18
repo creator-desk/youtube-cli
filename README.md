@@ -474,10 +474,15 @@ a playlist or creating one, it saves an empty marker beside the refresh
 lock. An uncertain result keeps that marker and blocks duplicate inserts
 even across restarts, logout or profile removal. The same safeguard prevents
 replacing an uncertain schedule. Run the original command with the same
-settings and time to check for the saved
-change. A verified match clears the marker. Only if Studio confirms the
-change never landed and no other writer is running, remove the specific
-marker named in the error before trying again.
+settings and time to check for the saved change. A verified match clears
+the marker. Even in the final minute, the CLI can verify an existing
+schedule. It requires a full minute of lead time for a new schedule.
+
+After publication the original command cannot check a private schedule.
+Confirm the video and its public release in Studio. With no other writer
+running, remove only the marker identified by the earlier error. If the
+change never landed, confirm that outcome in Studio and follow the same
+steps before trying again. Keep the marker if the outcome is unclear.
 
 ## Prepare an existing private upload
 

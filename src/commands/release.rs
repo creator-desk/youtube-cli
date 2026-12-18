@@ -76,6 +76,18 @@ fn replacement(status: &Value, at: &str) -> Result<Value, CliError> {
     )
 }
 
+fn schedule_time_error() -> CliError {
+    CliError::Usage("Choose a release time at least a minute in the future".into())
+        .with_remedy("Choose a later time or manage immediate publication in YouTube Studio")
+}
+
+fn check_lead(at: Timestamp, now: Timestamp) -> Result<(), CliError> {
+    if at < now + jiff::SignedDuration::from_secs(60) {
+        return Err(schedule_time_error());
+    }
+    Ok(())
+}
+
 pub fn schedule<T: Transport>(
     ctx: &Ctx,
     id: &str,
@@ -86,7 +98,13 @@ pub fn schedule<T: Transport>(
 ) -> Result<Value, CliError> {
     validate(id)?;
     let zone = ctx.config()?.zone()?;
-    let at = upload::publish_at(given, &zone, Timestamp::now())?;
+    let parsed = upload::parse_time(given, &zone)?;
+    let target = parsed.round(jiff::Unit::Second).unwrap_or(parsed);
+    let deadline = parsed.min(target);
+    if deadline <= (ctx.now)() {
+        return Err(schedule_time_error());
+    }
+    let at = target.to_string();
     let channel = ctx.channel()?;
     confirm::require_confirmable(
         force || dry_run,
@@ -102,8 +120,13 @@ pub fn schedule<T: Transport>(
     let marker = Pending::schedule(ctx, &channel.id, id, &intent.to_string());
     if dry_run {
         marker.check(!changed)?;
+        if changed {
+            check_lead(deadline, (ctx.now)())?;
+        }
     } else {
         if changed {
+            marker.check(false)?;
+            check_lead(deadline, (ctx.now)())?;
             confirm::confirm(
                 force,
                 &format!("Publish {id} on channel {} at {at}?", channel.id),
@@ -133,9 +156,13 @@ pub fn schedule<T: Transport>(
                 ));
             }
             // Confirmation, lock contention and reads can outlive a short lead time.
-            upload::publish_at(&at, &zone, Timestamp::now())?;
+
             let body = json!({"id":id,"status":status});
             marker.reserve()?;
+            if let Err(e) = check_lead(deadline, (ctx.now)()) {
+                marker.clear()?;
+                return Err(e);
+            }
             if let Err(e) = s.write("PUT", "videos", &[("part", "status".into())], &body) {
                 if !may_have_landed(&e) {
                     marker.clear()?;

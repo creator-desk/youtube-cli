@@ -24,9 +24,24 @@ pub fn run<T: Transport>(ctx: &Ctx, cmd: &PlaylistsCmd, t: &T) -> Result<(), Cli
         PlaylistsCmd::CreatePrivate { .. } => "playlist-create",
     };
     output::emit(ctx.json(), schema, document(ctx, cmd, t)?, |v| {
-        output::kv(v, 0)
+        let mut text = v.clone();
+        sanitize_text(&mut text);
+        output::kv(&text, 0)
     });
     Ok(())
+}
+
+// All object keys are local schema fields. Values can include text from
+// shared playlists. Keep raw metadata for JSON and matching only.
+fn sanitize_text(value: &mut Value) {
+    match value {
+        Value::String(s) => s.retain(|c| {
+            !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        }),
+        Value::Array(items) => items.iter_mut().for_each(sanitize_text),
+        Value::Object(map) => map.values_mut().for_each(sanitize_text),
+        _ => {}
+    }
 }
 
 fn incomplete() -> CliError {
@@ -301,4 +316,21 @@ pub fn document<T: Transport>(ctx: &Ctx, cmd: &PlaylistsCmd, t: &T) -> Result<Va
     doc["verified"] = json!(!dry_run);
 
     Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn terminal_rendering_preserves_the_json_document() {
+        let raw =
+            json!({"items":[{"title":"Line\rOne","description":"Cafe\u{1b}\u{9b}\u{202e}\n"}]});
+        let mut text = raw.clone();
+        sanitize_text(&mut text);
+        assert_eq!(
+            text,
+            json!({"items":[{"title":"LineOne","description":"Cafe"}]})
+        );
+        assert_ne!(text, raw);
+    }
 }

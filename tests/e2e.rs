@@ -2959,12 +2959,10 @@ fn scheduling_is_idempotent_and_verifies_a_lost_response() {
         youtube::commands::release::schedule(&ctx, "vid00000002", at, dry, force, &g)
     };
     let at = "2099-02-01T08:00:00-05:00";
-    assert_eq!(
-        schedule("1990-01-01T00:00Z", true, false)
-            .unwrap_err()
-            .exit_code(),
-        2
-    );
+    let past = schedule("1990-01-01T00:00Z", true, false).unwrap_err();
+    assert_eq!(past.exit_code(), 2);
+    assert!(past.remedy().unwrap().contains("Studio"));
+    assert!(!past.to_string().contains("--privacy"));
     assert_eq!(schedule(at, false, false).unwrap_err().exit_code(), 6);
     assert_eq!(g.calls(), 0);
     let preview = schedule(at, true, false).unwrap();
@@ -3228,4 +3226,37 @@ fn playlist_rejections_release_the_marker_but_bad_readbacks_keep_it() {
     g.state.borrow_mut().collections[0]["snippet"]["description"] = Value::from("");
     assert_eq!(create(false).unwrap()["changed"], false);
     assert_eq!(g.count("POST", "/playlists"), 2);
+}
+
+#[test]
+fn a_last_minute_schedule_can_be_reconciled_but_never_written() {
+    let (mut ctx, _) = signed_in(&temp_dir());
+    let g = staged_google();
+    let at = "2099-02-01T13:00:00Z";
+    let run =
+        |c: &Ctx, dry| youtube::commands::release::schedule(c, "vid00000002", at, dry, !dry, &g);
+    ctx.now = || "2099-02-01T12:59:01Z".parse().unwrap();
+    for dry in [true, false] {
+        assert_eq!(run(&ctx, dry).unwrap_err().exit_code(), 2);
+    }
+    assert_eq!(g.count("PUT", "/videos"), 0);
+    ctx.now = || "2099-02-01T12:58:55Z".parse().unwrap();
+    g.state.borrow_mut().lose_video_response = true;
+    g.state.borrow_mut().stale_video_reads = 30;
+    assert_eq!(
+        run(&ctx, false).unwrap_err().reason(),
+        Some(pk_cli_core::Reason::Provider("schedule_pending"))
+    );
+    ctx.now = || "2099-02-01T12:59:01Z".parse().unwrap();
+    g.state.borrow_mut().stale_video_reads = 0;
+    assert_eq!(run(&ctx, true).unwrap()["changed"], false);
+    assert_eq!(run(&ctx, false).unwrap()["verified"], true);
+    assert_eq!(g.count("PUT", "/videos"), 1);
+    assert!(!std::fs::read_dir(ctx.lock.path().parent().unwrap())
+        .unwrap()
+        .any(|e| e
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|v| v == "pending")));
 }
