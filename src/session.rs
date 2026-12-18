@@ -255,18 +255,28 @@ impl<'a, T: Transport> Session<'a, T> {
         build: impl Fn() -> HttpRequest,
         before_send: impl Fn() -> Result<(), CliError>,
     ) -> Result<HttpResponse, CliError> {
+        // A write reaches these preparation steps only before its first
+        // dispatch or after a definite 401 rejection. Keep the original
+        // error and distinguish it from a lost response on the mutation.
+        let before_dispatch = |e: CliError| {
+            if !retry && e.exit_code() == 5 && e.reason().is_none() {
+                e.because(Reason::Provider("write_not_applied"))
+            } else {
+                e
+            }
+        };
         let mut renewed = false;
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let token = self.access_token()?;
+            let token = self.access_token().map_err(before_dispatch)?;
             let req = build()
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Accept", "application/json")
                 .user_agent(BIN, env!("CARGO_PKG_VERSION"));
             // A token read or renewal can outlive a time-sensitive request.
             // Check every attempt immediately before handing it to the transport.
-            before_send()?;
+            before_send().map_err(before_dispatch)?;
             let resp = match block_on(self.transport.send(req)) {
                 Ok(r) => r,
                 Err(_) if retry && attempt < ATTEMPTS => {
@@ -280,7 +290,7 @@ impl<'a, T: Transport> Session<'a, T> {
             }
             if resp.status == 401 && !renewed {
                 renewed = true;
-                self.renew(Some(&token))?;
+                self.renew(Some(&token)).map_err(before_dispatch)?;
                 continue;
             }
             if retry && attempt < ATTEMPTS && transient(&resp) {

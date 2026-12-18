@@ -467,6 +467,9 @@ An unresolved insert returns `playlist_change_pending`. A pending release
 returns `schedule_pending`. The remedy identifies the marker. Previews
 check it without changing it. A rejected request with HTTP 429 returns
 `rate_limited` and leaves no new marker. Wait for the limit to clear.
+A preparation or renewal failure before a write can take effect keeps the
+original error. An otherwise unclassified upstream error at this stage
+has reason `write_not_applied` and leaves no new marker.
 
 Before scheduling, the CLI stores a fingerprint of the proposed status and
 time in a marker specific to the channel and video. Before inserting into

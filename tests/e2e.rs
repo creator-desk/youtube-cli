@@ -3298,3 +3298,78 @@ fn a_slow_renewal_cannot_replay_a_schedule_too_late() {
     assert_eq!(run("2099-02-01T14:00:00Z").unwrap()["verified"], true);
     assert_eq!(g.0.count("PUT", "/videos"), 2);
 }
+
+#[test]
+fn a_rejected_write_followed_by_failed_renewal_leaves_no_marker() {
+    use youtube::cli::{PlaylistWrite, PlaylistsCmd};
+    struct Refused(FakeGoogle, std::cell::Cell<bool>);
+    impl Transport for Refused {
+        async fn send(&self, req: HttpRequest) -> Result<HttpResponse, CliError> {
+            if self.1.get() && req.url.ends_with("/token") {
+                return Ok(HttpResponse::new(
+                    503,
+                    r#"{"error":"temporarily_unavailable"}"#,
+                ));
+            }
+            if self.1.get() && (req.method == "PUT" || req.method == "POST") {
+                self.0.state.borrow_mut().refuse_next = true;
+            }
+            self.0.send(req).await
+        }
+    }
+    for schedule in [true, false] {
+        let (ctx, _) = signed_in(&temp_dir());
+        let g = Refused(staged_google(), std::cell::Cell::new(true));
+        let run = |t: &Refused| {
+            if schedule {
+                youtube::commands::release::schedule(
+                    &ctx,
+                    "vid00000002",
+                    "2099-02-01T13:00:00Z",
+                    false,
+                    true,
+                    t,
+                )
+            } else {
+                youtube::commands::playlists::document(
+                    &ctx,
+                    &PlaylistsCmd::CreatePrivate {
+                        title: "Samples".into(),
+                        description: String::new(),
+                        write: PlaylistWrite {
+                            dry_run: false,
+                            force: true,
+                        },
+                    },
+                    t,
+                )
+            }
+        };
+        let err = run(&g).unwrap_err();
+        assert_eq!(
+            err.reason(),
+            Some(pk_cli_core::Reason::Provider("write_not_applied")),
+            "{err}"
+        );
+        assert!(
+            err.to_string().contains("503") || err.to_string().contains("temporarily_unavailable"),
+            "{err}"
+        );
+        let (method, path) = if schedule {
+            ("PUT", "/videos")
+        } else {
+            ("POST", "/playlists")
+        };
+        assert_eq!(g.0.count(method, path), 1);
+        assert!(!std::fs::read_dir(ctx.lock.path().parent().unwrap())
+            .unwrap()
+            .any(|e| e
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|v| v == "pending")));
+        g.1.set(false);
+        assert_eq!(run(&g).unwrap()["verified"], true);
+        assert_eq!(g.0.count(method, path), 2);
+    }
+}

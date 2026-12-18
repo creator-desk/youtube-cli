@@ -235,6 +235,10 @@ against a fresh read to resolve an uncertain write. Pending schedules
 return `schedule_pending`. Pending playlist inserts return
 `playlist_change_pending`. Previews do not clear either marker.
 HTTP 429 rejections return `rate_limited` and allow a later retry.
+When preparation fails before dispatch or renewal fails after a 401, clear
+the marker. Preserve the provider's error and use `write_not_applied` for
+an upstream error without a more specific reason. A lost response from
+the mutation itself still requires verification.
 
 ## Private playlists
 
