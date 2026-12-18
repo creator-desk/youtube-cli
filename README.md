@@ -99,6 +99,11 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 | `studio channel` | Check long upload access on the signed-in channel | `studio-channel/v1` |
 | `studio check <ID>` | Review a video, inspect its upload evidence and link to Studio | `studio-check/v1` |
 | `setup-check` | Saved setup steps and the next action | `setup-check/v1` |
+| `playlists list [--limit N]` (alias `ls`) | List this channel's playlists | `playlist-list/v1` |
+| `playlists create-private --title <TITLE> [--description <TEXT>]` | Create or reuse a private playlist | `playlist-create/v1` |
+| `playlists add <PLAYLIST> <VIDEO>` | Add an owned video to a private playlist | `playlist-add/v1` |
+| `posts schedule <ID> --publish-at <TIME>` | Schedule a private upload for public release | `post-schedule/v1` |
+| `posts thumbnail <ID> <IMAGE>` | Replace a private upload's cover | `post-thumbnail/v1` |
 | `posts edit <ID> [--title …] [--description …]` | Set a title, description or both | `post-update/v1` |
 | `posts get <ID>` | One video with its counts | `post/v1` |
 | `posts uploads` | The local upload ledger | `upload-list/v1` |
@@ -116,9 +121,9 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 Every command but `profiles`, `quota`, `config`, `auth set-client` and
 the standard ones takes the required `--profile <NAME>` (Profiles, above).
 Every command takes `--json` and prints one JSON document. Every write
-(`posts create`, `posts edit`, `comments reply`, `channel set`, `posts forget`, `api` with
+(`playlists add`, `playlists create-private`, `posts create`, `posts edit`, `posts schedule`, `posts thumbnail`, `comments reply`, `channel set`, `posts forget`, `api` with
 a method other than GET) asks first, takes `--force` to skip the question,
-and exits 6 when it cannot ask. `posts edit`, `posts create`, `comments reply`, `channel
+and exits 6 when it cannot ask. `playlists add`, `playlists create-private`, `posts schedule`, `posts thumbnail`, `posts edit`, `posts create`, `comments reply`, `channel
 set` and `posts forget` take `--dry-run`. Exit codes: 0 ok, 1 other, 2 usage, 3 auth, 4 not found,
 5 upstream (YouTube, the network, the quota) or the config lock still held
 after 10 seconds (the config was not changed; run it again), 6 confirmation required.
@@ -431,6 +436,84 @@ Run `youtube --profile <NAME> setup-check --json` for a read-only
 does not prove current access. Both next fields are null when the client ID,
 saved channel and recorded scopes are present. The check reads neither the
 vault nor Google. Use `youtube --profile <NAME> auth status --check` for a live check.
+
+## Prepare a private playlist
+
+```sh
+youtube --profile work playlists list --json
+youtube --profile work playlists create-private --title "Evenings" --dry-run
+youtube --profile work playlists add PLtest vid00000002 --dry-run
+```
+
+Omit `--dry-run` to confirm. Creation trims the title and checks the same
+title rules as a video. Use up to 5,000 bytes without angle brackets for
+the description. An exact match on private title and description reuses
+the playlist. Ambiguous titles, including case differences, stop creation.
+Adding a video checks both owners and skips an existing membership.
+The command accepts only private playlists and leaves video visibility alone.
+
+All three documents include `channel_id`. The list reports `more` when a limit leaves results unread. Writes check every page. The list returns `items` with
+`id`, `title`, `description`, `privacy` and `item_count` when available.
+Creation reports `title`, `description`, `privacy` and the playlist `id`
+when known. Adding reports `playlist_id`, `video_id` and the membership `id`
+when known. Both writes include `dry_run`, `changed` and `verified`.
+A preview has `verified` false. A successful write or an existing match
+has `verified` true. Inspect Studio before retrying an uncertain write.
+Avoid concurrent changes from Studio or another device.
+
+### Recovery markers
+
+An unresolved insert returns `playlist_change_pending`. A pending release
+returns `schedule_pending`. The remedy identifies the marker. Previews
+check it without changing it. A rejected request with HTTP 429 returns
+`rate_limited` and leaves no new marker. Wait for the limit to clear.
+A preparation or renewal failure before a write can take effect keeps the
+original error. An otherwise unclassified upstream error at this stage
+has reason `write_not_applied` and leaves no new marker.
+
+Before scheduling, the CLI stores a fingerprint of the proposed status and
+time in a marker specific to the channel and video. Before inserting into
+a playlist or creating one, it saves an empty marker beside the refresh
+lock. An uncertain result keeps that marker and blocks duplicate inserts
+even across restarts, logout or profile removal. The same safeguard prevents
+replacing an uncertain schedule. Run the original command with the same
+settings and time to check for the saved change. A verified match clears
+the marker. Even in the final minute, the CLI can verify an existing
+schedule. It requires a full minute of lead time for a new schedule.
+
+After publication the original command cannot check a private schedule.
+Confirm the video and its public release in Studio. With no other writer
+running, remove only the marker identified by the earlier error. If the
+change never landed, confirm that outcome in Studio and follow the same
+steps before trying again. Keep the marker if the outcome is unclear.
+
+## Prepare an existing private upload
+
+Both commands check the signed-in channel, ownership and completed processing.
+Start with a preview. Omit `--dry-run` to apply after confirmation. A scheduled
+video becomes public at the chosen time even if this computer is offline.
+
+```sh
+youtube --profile work posts thumbnail vid00000002 cover.jpg --dry-run
+youtube --profile work posts schedule vid00000002 --publish-at 2099-02-01T13:00:00Z --dry-run
+```
+
+- Use an explicit offset or UTC. A local time uses the configured zone.
+  Allow at least one minute plus time for confirmation and network requests.
+  Check copyright restrictions, the disclosure and playback in Studio first.
+  A matching time is a no-op. Change or remove a different time in Studio.
+  `post-schedule/v1` includes `id`, `channel_id`, `scheduled_at` (UTC),
+  `dry_run`, `changed` and `verified`. Previews never set `verified` true.
+  If verification fails, inspect Studio and follow [recovery instructions](#recovery-markers) before retrying.
+- Use a JPEG or PNG up to 50 MiB (2 MiB for Movies). The preview checks the
+  file size and signature. YouTube decides whether the image and video qualify.
+  `post-thumbnail/v1` includes `id`, `channel_id`, `sha256`, `bytes`,
+  `content_type`, `dry_run` and `accepted`. Acceptance means YouTube returned
+  thumbnail sizes. Allow time for cached images to update. Check Studio if
+  the response was lost. A repeat sends the image again.
+- Avoid concurrent Studio edits. A local per-video lock protects the final
+  read and write among copies of this CLI using the same home directory.
+  External changes can still race the write.
 
 ## Edit a video
 

@@ -71,6 +71,9 @@ pub enum Command {
     /// Check channel eligibility and review an upload with YouTube Studio links.
     #[command(subcommand)]
     Studio(StudioCmd),
+    /// List owned playlists and prepare a private collection.
+    #[command(subcommand)]
+    Playlists(PlaylistsCmd),
     /// The signed-in channel as social/v1's account list (account-list/v1).
     /// 1 unit.
     #[command(subcommand)]
@@ -178,6 +181,31 @@ pub struct SetClientArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PostsCmd {
+    /// Schedule a processed private video for public release. Never replaces another time.
+    Schedule {
+        id: String,
+        /// Future RFC 3339 timestamp, or a local time in the configured zone.
+        #[arg(long)]
+        publish_at: String,
+        /// Check the video and preview without scheduling.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip confirmation for this public release.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Set the cover of a processed private video. YouTube decides thumbnail eligibility.
+    Thumbnail {
+        id: String,
+        /// JPEG or PNG file.
+        image: std::path::PathBuf,
+        /// Check the file and video without uploading.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip confirmation.
+        #[arg(long)]
+        force: bool,
+    },
     /// Edit a video's title, description or both, preserving other snippet settings.
     Edit {
         id: String,
@@ -505,4 +533,41 @@ pub enum ConfigCmd {
     Set { key: String, value: String },
     /// Remove a key.
     Unset { key: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PlaylistsCmd {
+    /// List playlists owned by the signed-in channel.
+    #[command(visible_alias = "ls")]
+    List {
+        /// At most this many playlists. Omit to read all pages.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
+    /// Create a private playlist, or reuse an exact private match.
+    CreatePrivate {
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[command(flatten)]
+        write: PlaylistWrite,
+    },
+    /// Add an owned video to an owned private playlist, unless already present.
+    Add {
+        playlist: String,
+        video: String,
+        #[command(flatten)]
+        write: PlaylistWrite,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct PlaylistWrite {
+    /// Preview without writing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Apply without asking for confirmation.
+    #[arg(long)]
+    pub force: bool,
 }

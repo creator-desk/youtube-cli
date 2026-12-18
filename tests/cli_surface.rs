@@ -141,6 +141,11 @@ fn info_declares_the_spec_the_profile_and_the_build() {
     let (code, v, _) = run(&["info"]);
     assert_eq!(code, 0);
     assert_eq!(v["schema"], "cli-info/v1");
+    assert!(v["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "playlists"));
     assert_eq!(v["name"], "youtube");
     assert_eq!(v["auth"]["method"], "browser-session");
     assert_eq!(v["profiles"], serde_json::json!(["social/v1"]));
@@ -321,6 +326,15 @@ fn bad_arguments_stop_before_anything_is_read() {
         vec!["studio", "check", "too-short"],
         vec!["posts", "edit", "vid00000001", "--title", "  ", "--dry-run"],
         vec!["posts", "edit", "vid00000001", "--dry-run"],
+        vec![
+            "posts",
+            "schedule",
+            "vid00000001",
+            "--publish-at",
+            "2000-01-01T00:00Z",
+            "--dry-run",
+        ],
+        vec!["posts", "thumbnail", "vid00000001", clip, "--dry-run"],
         vec![
             "studio",
             "check",
@@ -556,6 +570,15 @@ const ACCOUNT_COMMANDS: &[&[&str]] = &[
     &["channel"],
     &["channel", "set", "--description", "x", "--dry-run"],
     &["accounts", "list"],
+    &["playlists", "list"],
+    &[
+        "playlists",
+        "create-private",
+        "--title",
+        "Sample",
+        "--dry-run",
+    ],
+    &["playlists", "add", "PLtest", "vid00000002", "--dry-run"],
     &["posts", "list"],
     &["posts", "get", "vid00000001"],
     &["posts", "uploads"],

@@ -246,15 +246,37 @@ impl<'a, T: Transport> Session<'a, T> {
         retry: bool,
         build: impl Fn() -> HttpRequest,
     ) -> Result<HttpResponse, CliError> {
+        self.send_checked(retry, build, || Ok(()))
+    }
+
+    fn send_checked(
+        &self,
+        retry: bool,
+        build: impl Fn() -> HttpRequest,
+        before_send: impl Fn() -> Result<(), CliError>,
+    ) -> Result<HttpResponse, CliError> {
+        // A write reaches these preparation steps only before its first
+        // dispatch or after a definite 401 rejection. Keep the original
+        // error and distinguish it from a lost response on the mutation.
+        let before_dispatch = |e: CliError| {
+            if !retry && e.exit_code() == 5 && e.reason().is_none() {
+                e.because(Reason::Provider("write_not_applied"))
+            } else {
+                e
+            }
+        };
         let mut renewed = false;
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let token = self.access_token()?;
+            let token = self.access_token().map_err(before_dispatch)?;
             let req = build()
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Accept", "application/json")
                 .user_agent(BIN, env!("CARGO_PKG_VERSION"));
+            // A token read or renewal can outlive a time-sensitive request.
+            // Check every attempt immediately before handing it to the transport.
+            before_send().map_err(before_dispatch)?;
             let resp = match block_on(self.transport.send(req)) {
                 Ok(r) => r,
                 Err(_) if retry && attempt < ATTEMPTS => {
@@ -268,7 +290,7 @@ impl<'a, T: Transport> Session<'a, T> {
             }
             if resp.status == 401 && !renewed {
                 renewed = true;
-                self.renew(Some(&token))?;
+                self.renew(Some(&token)).map_err(before_dispatch)?;
                 continue;
             }
             if retry && attempt < ATTEMPTS && transient(&resp) {
@@ -321,14 +343,29 @@ impl<'a, T: Transport> Session<'a, T> {
         query: &[(&str, String)],
         body: &Value,
     ) -> Result<Value, CliError> {
+        self.write_checked(method, path, query, body, || Ok(()))
+    }
+
+    pub(crate) fn write_checked(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, String)],
+        body: &Value,
+        before_send: impl Fn() -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
         let url = self.url(path);
         let text = body.to_string();
-        let resp = self.send(false, || {
-            HttpRequest::new(method, url.clone())
-                .query(query)
-                .header("Content-Type", "application/json")
-                .body(text.clone())
-        })?;
+        let resp = self.send_checked(
+            false,
+            || {
+                HttpRequest::new(method, url.clone())
+                    .query(query)
+                    .header("Content-Type", "application/json")
+                    .body(text.clone())
+            },
+            before_send,
+        )?;
         parse(&resp)
     }
 
@@ -348,6 +385,18 @@ impl<'a, T: Transport> Session<'a, T> {
                 q.push(("pageToken", t.clone()));
             }
             let page = self.get(path, &q)?;
+            // An absent playlist or membership can authorize an insert. Never
+            // mistake a malformed page for proof that the item is absent.
+            if matches!(path, "playlists" | "playlistItems")
+                && (!page["items"].is_array()
+                    || page
+                        .get("nextPageToken")
+                        .is_some_and(|v| v.as_str().is_none_or(|t| t.trim().is_empty())))
+            {
+                return Err(CliError::Upstream(
+                    "Incomplete playlist page. Check YouTube Studio".into(),
+                ));
+            }
             if let Some(items) = page["items"].as_array() {
                 out.extend(items.iter().cloned());
             }
@@ -466,6 +515,9 @@ pub fn youtube_error(resp: &HttpResponse) -> CliError {
             .because(Reason::CredentialRefused)
             .with_remedy(login_remedy()),
         (403, _) => CliError::Auth(text).because(Reason::Forbidden),
+        (429, _) => CliError::Upstream(text)
+            .because(Reason::Provider("rate_limited"))
+            .with_remedy("Wait for the rate limit to clear before trying again"),
         (404, _) => CliError::NotFound(text),
         (400, _) => CliError::Upstream(text).because(Reason::BadRequest),
         _ => CliError::Upstream(text),

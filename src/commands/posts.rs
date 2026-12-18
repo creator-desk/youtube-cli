@@ -25,6 +25,27 @@ const CATEGORY_INVALID: Reason = Reason::Provider("category_invalid");
 
 pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
     match cmd {
+        PostsCmd::Schedule {
+            id,
+            publish_at,
+            dry_run,
+            force,
+        } => {
+            let doc =
+                super::release::schedule(ctx, id, publish_at, *dry_run, *force, &transport()?)?;
+            output::emit(ctx.json(), "post-schedule", doc, |v| output::kv(v, 0));
+            Ok(())
+        }
+        PostsCmd::Thumbnail {
+            id,
+            image,
+            dry_run,
+            force,
+        } => {
+            let doc = super::release::thumbnail(ctx, id, image, *dry_run, *force, &transport()?)?;
+            output::emit(ctx.json(), "post-thumbnail", doc, |v| output::kv(v, 0));
+            Ok(())
+        }
         PostsCmd::Edit {
             id,
             title,

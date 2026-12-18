@@ -59,6 +59,15 @@ pub struct State {
     pub pieces: Vec<u64>,
     pub opened: usize,
     pub videos: Vec<Value>,
+    pub collections: Vec<Value>,
+    pub membership: Vec<Value>,
+    pub lose_insert: bool,
+    pub empty_insert: bool,
+    pub reject_insert: bool,
+    pub bad_page: Option<Value>,
+    pub lose_thumbnail: bool,
+    pub hidden_member_reads: usize,
+    pub hidden_collection_reads: usize,
     pub stale_video_reads: usize,
     pub previous_video: Option<Value>,
     pub lose_video_response: bool,
@@ -189,6 +198,21 @@ impl FakeGoogle {
         }
         if st.quota_spent && path.starts_with("/youtube/v3/") {
             return Ok(json_resp(403, fixture("error_quota.json")));
+        }
+
+        if path == "/upload/youtube/v3/thumbnails/set" {
+            assert_eq!(req.method, "POST");
+            if st.lose_thumbnail {
+                return Err(CliError::Upstream("lost reply".into()));
+            }
+            assert_eq!(query["uploadType"], "media");
+            assert_eq!(query["videoId"], "vid00000002");
+            assert_eq!(req.header_value("Content-Type"), Some("image/jpeg"));
+            assert_eq!(req.bytes.as_deref().unwrap(), &[255, 216, 255, 1, 255, 217]);
+            return Ok(json_resp(
+                200,
+                json!({"items":[{"default":{"url":"https://example.org/sample.jpg"}}]}),
+            ));
         }
 
         // The upload protocol.
@@ -344,9 +368,80 @@ impl FakeGoogle {
                 }
                 Ok(json_resp(200, ch))
             }
+            ("GET", "playlists") => {
+                assert_eq!(query["mine"], "true");
+                if let Some(page) = &st.bad_page {
+                    return Ok(json_resp(200, page.clone()));
+                }
+                if !query.contains_key("pageToken") {
+                    return Ok(json_resp(200, json!({"items":[],"nextPageToken":"later"})));
+                }
+                assert_eq!(query["pageToken"], "later");
+                if !st.collections.is_empty() && st.hidden_collection_reads > 0 {
+                    st.hidden_collection_reads -= 1;
+                    return Ok(json_resp(200, json!({"items":[]})));
+                }
+                Ok(json_resp(200, json!({"items":st.collections})))
+            }
+            ("GET", "playlistItems") if query["playlistId"] == "PLtest" => {
+                if !query.contains_key("pageToken") {
+                    return Ok(json_resp(200, json!({"items":[],"nextPageToken":"later"})));
+                }
+                if !st.membership.is_empty() && st.hidden_member_reads > 0 {
+                    st.hidden_member_reads -= 1;
+                    return Ok(json_resp(200, json!({"items":[]})));
+                }
+                Ok(json_resp(200, json!({"items":st.membership})))
+            }
+            ("POST", "playlists" | "playlistItems") => {
+                if st.reject_insert {
+                    return Ok(json_resp(429, json!({"error":{"message":"Please wait"}})));
+                }
+                let mut body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+                if route == "playlists" {
+                    assert_eq!(query["part"], "snippet,status");
+                    assert_eq!(body["status"]["privacyStatus"], "private");
+                    body["id"] = json!("PLtest");
+                    body["snippet"]["channelId"] = json!(CHANNEL);
+                    st.collections.push(body.clone());
+                } else {
+                    assert_eq!(query["part"], "snippet");
+                    assert_eq!(body["snippet"]["playlistId"], "PLtest");
+                    assert_eq!(body["snippet"]["resourceId"]["kind"], "youtube#video");
+                    body["id"] = json!("member");
+                    st.membership.push(body.clone());
+                }
+                if st.empty_insert {
+                    return Ok(json_resp(200, json!({})));
+                }
+                if st.lose_insert {
+                    return Err(CliError::Upstream("response lost".into()));
+                }
+                Ok(json_resp(200, body))
+            }
             ("GET", "playlistItems") => {
                 assert_eq!(query.get("playlistId").map(String::as_str), Some(UPLOADS));
                 Ok(json_resp(200, fixture("playlist_items.json")))
+            }
+            ("PUT", "videos") if query["part"] == "status" => {
+                let body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+                assert_eq!(body["id"], st.videos[0]["id"]);
+                assert!(body.get("snippet").is_none());
+                assert_eq!(body["status"].as_object().unwrap().len(), 5);
+                st.previous_video = Some(st.videos[0].clone());
+                for key in [
+                    "license",
+                    "embeddable",
+                    "publicStatsViewable",
+                    "privacyStatus",
+                    "publishAt",
+                ] {
+                    st.videos[0]["status"][key] = body["status"][key].clone();
+                }
+                if st.lose_video_response {
+                    return Err(CliError::Upstream("response lost".into()));
+                }
+                Ok(json_resp(200, st.videos[0].clone()))
             }
             ("PUT", "videos") => {
                 assert_eq!(query["part"], "snippet");
@@ -553,6 +648,7 @@ pub fn ctx(dir: &Path) -> (Ctx, Arc<MemoryVault>) {
         lock: RefreshLock::at(dir.join("refresh.lock")),
         open: Box::new(|_: &str| false),
         sleep: |_| {},
+        now: jiff::Timestamp::now,
         piece: 256 * 1024,
     };
     (ctx, vault)

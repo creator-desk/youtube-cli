@@ -2941,3 +2941,435 @@ fn concurrent_edits_keep_both_changes() {
     assert_eq!(snippet["title"], "New title");
     assert_eq!(snippet["description"], "New description");
 }
+
+fn staged_google() -> FakeGoogle {
+    let g = FakeGoogle::new();
+    g.state.borrow_mut().videos[0]["status"] = serde_json::json!({
+        "privacyStatus":"private","uploadStatus":"processed","license":"creativeCommon",
+        "embeddable":false,"publicStatsViewable":true,"selfDeclaredMadeForKids":false
+    });
+    g
+}
+
+#[test]
+fn scheduling_is_idempotent_and_verifies_a_lost_response() {
+    let (ctx, _) = signed_in(&temp_dir());
+    let g = staged_google();
+    let schedule = |at, dry, force| {
+        youtube::commands::release::schedule(&ctx, "vid00000002", at, dry, force, &g)
+    };
+    let at = "2099-02-01T08:00:00-05:00";
+    let past = schedule("1990-01-01T00:00Z", true, false).unwrap_err();
+    assert_eq!(past.exit_code(), 2);
+    assert!(past.remedy().unwrap().contains("Studio"));
+    assert!(!past.to_string().contains("--privacy"));
+    assert_eq!(schedule(at, false, false).unwrap_err().exit_code(), 6);
+    assert_eq!(g.calls(), 0);
+    let preview = schedule(at, true, false).unwrap();
+    assert_eq!(preview["scheduled_at"], "2099-02-01T13:00:00Z");
+    assert_eq!(preview["verified"], false);
+    assert_eq!(g.count("PUT", "/videos"), 0);
+    g.state.borrow_mut().lose_video_response = true;
+    g.state.borrow_mut().stale_video_reads = 1;
+    assert_eq!(schedule(at, false, true).unwrap()["verified"], true);
+    assert_eq!(
+        schedule("2099-02-01T13:00:00Z", false, true).unwrap()["changed"],
+        false
+    );
+    assert!(schedule("2099-02-02T13:00:00Z", false, true).is_err());
+    assert_eq!(g.count("PUT", "/videos"), 1);
+    let status = &g.state.borrow().videos[0]["status"];
+    assert_eq!(status["license"], "creativeCommon");
+    assert_eq!(status["privacyStatus"], "private");
+    assert_eq!(status["embeddable"], false);
+    assert_eq!(status["publicStatsViewable"], true);
+}
+
+#[test]
+fn release_checks_owner_privacy_processing_and_complete_settings() {
+    let (ctx, _) = signed_in(&temp_dir());
+    for (part, key, value) in [
+        ("snippet", "channelId", "foreign"),
+        ("status", "privacyStatus", "unlisted"),
+        ("status", "uploadStatus", "uploaded"),
+        ("status", "embeddable", "invalid"),
+    ] {
+        let g = staged_google();
+        g.state.borrow_mut().videos[0][part][key] = Value::from(value);
+        assert!(youtube::commands::release::schedule(
+            &ctx,
+            "vid00000002",
+            "2099-01-01T16:00Z",
+            false,
+            true,
+            &g
+        )
+        .is_err());
+        assert_eq!(g.count("PUT", "/videos"), 0);
+    }
+}
+
+#[test]
+fn thumbnail_checks_input_and_sends_one_binary_body() {
+    let dir = temp_dir();
+    let (ctx, _) = signed_in(&dir);
+    let g = staged_google();
+    let path = dir.join("image.jpg");
+    let set = |dry, force| {
+        youtube::commands::release::thumbnail(&ctx, "vid00000002", &path, dry, force, &g)
+    };
+    std::fs::write(&path, b"not a cover").unwrap();
+    assert!(set(true, false).is_err());
+    std::fs::write(&path, [255, 216, 255, 1, 255, 217]).unwrap();
+    assert_eq!(set(false, false).unwrap_err().exit_code(), 6);
+    assert_eq!(g.calls(), 0);
+    assert_eq!(set(true, false).unwrap()["accepted"], false);
+    assert_eq!(g.count("POST", "/thumbnails/set"), 0);
+    let doc = set(false, true).unwrap();
+    assert_eq!(doc["accepted"], true);
+    assert_eq!(doc["sha256"], ledger::sha256_file(&path).unwrap());
+    g.state.borrow_mut().videos[0]["snippet"]["channelId"] = Value::Null;
+    assert!(set(false, true).is_err());
+    assert_eq!(g.count("POST", "/thumbnails/set"), 1);
+    let g = staged_google();
+    g.state.borrow_mut().lose_thumbnail = true;
+    let err = youtube::commands::release::thumbnail(&ctx, "vid00000002", &path, false, true, &g)
+        .unwrap_err();
+    assert!(err.remedy().unwrap().contains("Inspect Studio"));
+    assert_eq!(g.count("POST", "/thumbnails/set"), 1);
+}
+
+#[test]
+fn playlists_are_private_checked_and_recovered_without_repeat_inserts() {
+    use youtube::cli::{PlaylistWrite, PlaylistsCmd::*};
+    let g = FakeGoogle::new();
+    let (ctx, _) = signed_in(&temp_dir());
+    let run = |cmd| youtube::commands::playlists::document(&ctx, &cmd, &g);
+    let create = |dry_run, force| CreatePrivate {
+        title: "Samples".into(),
+        description: "Demo".into(),
+        write: PlaylistWrite { dry_run, force },
+    };
+    let add = |dry_run, force| Add {
+        playlist: "PLtest".into(),
+        video: "vid00000002".into(),
+        write: PlaylistWrite { dry_run, force },
+    };
+    assert_eq!(run(create(false, false)).unwrap_err().exit_code(), 6);
+    assert_eq!(run(add(false, false)).unwrap_err().exit_code(), 6);
+    assert_eq!(g.calls(), 0);
+    assert_eq!(run(add(true, false)).unwrap_err().exit_code(), 4);
+    assert_eq!(run(create(true, false)).unwrap()["changed"], true);
+    assert_eq!(g.count("POST", "/playlists"), 0);
+    assert_eq!(run(List { limit: Some(0) }).unwrap_err().exit_code(), 2);
+    g.state.borrow_mut().hidden_collection_reads = 1;
+    g.state.borrow_mut().empty_insert = true;
+    let created = run(create(false, true)).unwrap();
+    assert_eq!(created["id"], "PLtest");
+    assert_eq!(created["verified"], true);
+    assert_eq!(
+        run(List { limit: None }).unwrap()["items"][0]["privacy"],
+        "private"
+    );
+    assert_eq!(run(create(false, true)).unwrap()["changed"], false);
+    assert_eq!(g.count("POST", "/playlists"), 1);
+    assert_eq!(run(add(true, false)).unwrap()["changed"], true);
+    assert_eq!(g.count("POST", "/playlistItems"), 0);
+    g.state.borrow_mut().empty_insert = false;
+    g.state.borrow_mut().lose_insert = true;
+    let added = run(add(false, true)).unwrap();
+    assert_eq!(added["verified"], true);
+    assert_eq!(added["id"], "member");
+    assert_eq!(run(add(false, true)).unwrap()["changed"], false);
+    assert_eq!(g.count("POST", "/playlistItems"), 1);
+    g.state.borrow_mut().videos[0]["snippet"]["channelId"] = Value::from("foreign");
+    assert_eq!(run(add(false, true)).unwrap_err().exit_code(), 4);
+    g.state.borrow_mut().collections[0]["status"]["privacyStatus"] = Value::from("public");
+    assert_eq!(run(add(false, true)).unwrap_err().exit_code(), 2);
+    assert_eq!(run(create(false, true)).unwrap_err().exit_code(), 2);
+    assert_eq!(g.count("POST", "/playlists"), 1);
+    assert_eq!(g.count("POST", "/playlistItems"), 1);
+}
+
+#[test]
+fn stale_playlist_reads_never_authorize_another_insert() {
+    use youtube::cli::{PlaylistWrite, PlaylistsCmd::*};
+    let g = FakeGoogle::new();
+    let dir = temp_dir();
+    let run = |cmd| {
+        let (ctx, _) = signed_in(&dir);
+        youtube::commands::playlists::document(&ctx, &cmd, &g)
+    };
+    let write = || PlaylistWrite {
+        dry_run: false,
+        force: true,
+    };
+    let create = || CreatePrivate {
+        title: "Samples".into(),
+        description: "Demo".into(),
+        write: write(),
+    };
+    let add = || Add {
+        playlist: "PLtest".into(),
+        video: "vid00000002".into(),
+        write: write(),
+    };
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"items":false}),
+        serde_json::json!({"items":[],"nextPageToken":2}),
+    ] {
+        g.state.borrow_mut().bad_page = Some(bad);
+        assert_eq!(run(create()).unwrap_err().exit_code(), 5);
+    }
+    assert_eq!(g.count("POST", "/playlists"), 0);
+    g.state.borrow_mut().bad_page = None;
+    g.state.borrow_mut().lose_insert = true;
+    g.state.borrow_mut().hidden_collection_reads = 30;
+    for _ in 0..2 {
+        assert_eq!(run(create()).unwrap_err().exit_code(), 5);
+    }
+    assert_eq!(g.count("POST", "/playlists"), 1);
+    g.state.borrow_mut().hidden_collection_reads = 0;
+    assert_eq!(run(create()).unwrap()["changed"], false);
+    g.state.borrow_mut().hidden_member_reads = 30;
+    for _ in 0..2 {
+        assert_eq!(run(add()).unwrap_err().exit_code(), 5);
+    }
+    assert_eq!(g.count("POST", "/playlistItems"), 1);
+    g.state.borrow_mut().hidden_member_reads = 0;
+    assert_eq!(run(add()).unwrap()["changed"], false);
+    let mut second = g.state.borrow().collections[0].clone();
+    second["id"] = Value::from("PLsecond");
+    g.state.borrow_mut().collections.push(second);
+    let result = run(List { limit: Some(1) }).unwrap();
+    assert_eq!(result["more"], true);
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn lost_schedule_cannot_be_replaced_while_reads_lag() {
+    let dir = temp_dir();
+    let g = staged_google();
+    g.state.borrow_mut().lose_video_response = true;
+    g.state.borrow_mut().stale_video_reads = 30;
+    let run = |at, dry| {
+        let (ctx, _) = signed_in(&dir);
+        youtube::commands::release::schedule(&ctx, "vid00000002", at, dry, !dry, &g)
+    };
+    let first = "2099-02-01T13:00:00Z";
+    let second = "2099-02-02T13:00:00Z";
+    for (at, dry) in [
+        (first, false),
+        (second, true),
+        (second, false),
+        (first, false),
+    ] {
+        let e = run(at, dry).unwrap_err();
+        assert_eq!(
+            e.reason(),
+            Some(pk_cli_core::Reason::Provider("schedule_pending"))
+        );
+        assert!(e.remedy().unwrap().contains("Inspect Studio"));
+    }
+    g.state.borrow_mut().stale_video_reads = 0;
+    assert_eq!(run(second, false).unwrap_err().exit_code(), 2);
+    assert_eq!(run(first, false).unwrap()["changed"], false);
+    assert_eq!(g.count("PUT", "/videos"), 1);
+    assert!(!std::fs::read_dir(dir).unwrap().any(|e| e
+        .unwrap()
+        .path()
+        .extension()
+        .is_some_and(|v| v == "pending")));
+}
+
+#[test]
+fn playlist_rejections_release_the_marker_but_bad_readbacks_keep_it() {
+    use youtube::cli::{PlaylistWrite, PlaylistsCmd};
+    let g = FakeGoogle::new();
+    let (ctx, _) = signed_in(&temp_dir());
+    let create = |dry_run| {
+        youtube::commands::playlists::document(
+            &ctx,
+            &PlaylistsCmd::CreatePrivate {
+                title: "Samples".into(),
+                description: String::new(),
+                write: PlaylistWrite {
+                    dry_run,
+                    force: !dry_run,
+                },
+            },
+            &g,
+        )
+    };
+    g.state.borrow_mut().reject_insert = true;
+    let e = create(false).unwrap_err();
+    assert_eq!(
+        e.reason(),
+        Some(pk_cli_core::Reason::Provider("rate_limited"))
+    );
+    assert!(e.to_string().contains("429"));
+    g.state.borrow_mut().reject_insert = false;
+    g.state.borrow_mut().hidden_collection_reads = 30;
+    let pending = Some(pk_cli_core::Reason::Provider("playlist_change_pending"));
+    for dry in [false, true, false] {
+        let e = create(dry).unwrap_err();
+        assert_eq!(e.reason(), pending);
+        assert!(e.remedy().unwrap().contains("Inspect Studio"));
+    }
+    g.state.borrow_mut().hidden_collection_reads = 0;
+    g.state.borrow_mut().collections[0]["snippet"]["description"] = Value::Bool(false);
+    assert_eq!(create(false).unwrap_err().exit_code(), 5);
+    g.state.borrow_mut().hidden_collection_reads = 30;
+    assert_eq!(create(false).unwrap_err().reason(), pending);
+    g.state.borrow_mut().hidden_collection_reads = 0;
+    g.state.borrow_mut().collections[0]["snippet"]["description"] = Value::from("");
+    assert_eq!(create(false).unwrap()["changed"], false);
+    assert_eq!(g.count("POST", "/playlists"), 2);
+}
+
+#[test]
+fn a_last_minute_schedule_can_be_reconciled_but_never_written() {
+    let (mut ctx, _) = signed_in(&temp_dir());
+    let g = staged_google();
+    let at = "2099-02-01T13:00:00Z";
+    let run =
+        |c: &Ctx, dry| youtube::commands::release::schedule(c, "vid00000002", at, dry, !dry, &g);
+    ctx.now = || "2099-02-01T12:59:01Z".parse().unwrap();
+    for dry in [true, false] {
+        assert_eq!(run(&ctx, dry).unwrap_err().exit_code(), 2);
+    }
+    assert_eq!(g.count("PUT", "/videos"), 0);
+    ctx.now = || "2099-02-01T12:58:55Z".parse().unwrap();
+    g.state.borrow_mut().lose_video_response = true;
+    g.state.borrow_mut().stale_video_reads = 30;
+    assert_eq!(
+        run(&ctx, false).unwrap_err().reason(),
+        Some(pk_cli_core::Reason::Provider("schedule_pending"))
+    );
+    ctx.now = || "2099-02-01T12:59:01Z".parse().unwrap();
+    g.state.borrow_mut().stale_video_reads = 0;
+    assert_eq!(run(&ctx, true).unwrap()["changed"], false);
+    assert_eq!(run(&ctx, false).unwrap()["verified"], true);
+    assert_eq!(g.count("PUT", "/videos"), 1);
+    assert!(!std::fs::read_dir(ctx.lock.path().parent().unwrap())
+        .unwrap()
+        .any(|e| e
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|v| v == "pending")));
+}
+
+#[test]
+fn a_slow_renewal_cannot_replay_a_schedule_too_late() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RENEWED: AtomicBool = AtomicBool::new(false);
+    struct SlowRenewal(FakeGoogle);
+    impl Transport for SlowRenewal {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, CliError> {
+            if request.method == "PUT" && self.0.count("PUT", "/videos") == 0 {
+                self.0.state.borrow_mut().refuse_next = true;
+            }
+            if request.url.ends_with("/token") {
+                RENEWED.store(true, Ordering::SeqCst);
+            }
+            self.0.send(request).await
+        }
+    }
+    let g = SlowRenewal(staged_google());
+    let (mut ctx, _) = signed_in(&temp_dir());
+    ctx.now = || {
+        let clock = if RENEWED.load(Ordering::SeqCst) {
+            "2099-02-01T12:59:01Z"
+        } else {
+            "2099-02-01T12:58:59Z"
+        };
+        clock.parse().unwrap()
+    };
+    let run = |at| youtube::commands::release::schedule(&ctx, "vid00000002", at, false, true, &g);
+    assert_eq!(run("2099-02-01T13:00:00Z").unwrap_err().exit_code(), 2);
+    assert!(RENEWED.load(Ordering::SeqCst));
+    assert_eq!(g.0.count("PUT", "/videos"), 1);
+    assert!(g.0.state.borrow().videos[0]["status"]
+        .get("publishAt")
+        .is_none());
+    // The only dispatched request was rejected, so a later proposal is safe.
+    assert_eq!(run("2099-02-01T14:00:00Z").unwrap()["verified"], true);
+    assert_eq!(g.0.count("PUT", "/videos"), 2);
+}
+
+#[test]
+fn a_rejected_write_followed_by_failed_renewal_leaves_no_marker() {
+    use youtube::cli::{PlaylistWrite, PlaylistsCmd};
+    struct Refused(FakeGoogle, std::cell::Cell<bool>);
+    impl Transport for Refused {
+        async fn send(&self, req: HttpRequest) -> Result<HttpResponse, CliError> {
+            if self.1.get() && req.url.ends_with("/token") {
+                return Ok(HttpResponse::new(
+                    503,
+                    r#"{"error":"temporarily_unavailable"}"#,
+                ));
+            }
+            if self.1.get() && (req.method == "PUT" || req.method == "POST") {
+                self.0.state.borrow_mut().refuse_next = true;
+            }
+            self.0.send(req).await
+        }
+    }
+    for schedule in [true, false] {
+        let (ctx, _) = signed_in(&temp_dir());
+        let g = Refused(staged_google(), std::cell::Cell::new(true));
+        let run = |t: &Refused| {
+            if schedule {
+                youtube::commands::release::schedule(
+                    &ctx,
+                    "vid00000002",
+                    "2099-02-01T13:00:00Z",
+                    false,
+                    true,
+                    t,
+                )
+            } else {
+                youtube::commands::playlists::document(
+                    &ctx,
+                    &PlaylistsCmd::CreatePrivate {
+                        title: "Samples".into(),
+                        description: String::new(),
+                        write: PlaylistWrite {
+                            dry_run: false,
+                            force: true,
+                        },
+                    },
+                    t,
+                )
+            }
+        };
+        let err = run(&g).unwrap_err();
+        assert_eq!(
+            err.reason(),
+            Some(pk_cli_core::Reason::Provider("write_not_applied")),
+            "{err}"
+        );
+        assert!(
+            err.to_string().contains("503") || err.to_string().contains("temporarily_unavailable"),
+            "{err}"
+        );
+        let (method, path) = if schedule {
+            ("PUT", "/videos")
+        } else {
+            ("POST", "/playlists")
+        };
+        assert_eq!(g.0.count(method, path), 1);
+        assert!(!std::fs::read_dir(ctx.lock.path().parent().unwrap())
+            .unwrap()
+            .any(|e| e
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|v| v == "pending")));
+        g.1.set(false);
+        assert_eq!(run(&g).unwrap()["verified"], true);
+        assert_eq!(g.0.count(method, path), 2);
+    }
+}

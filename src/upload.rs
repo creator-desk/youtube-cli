@@ -267,6 +267,22 @@ pub fn publish_at(
     zone: &jiff::tz::TimeZone,
     now: jiff::Timestamp,
 ) -> Result<String, CliError> {
+    let at = parse_time(given, zone)?;
+    if at < now + jiff::SignedDuration::from_secs(60) {
+        return Err(CliError::Usage(format!(
+            "--publish-at {given} is not in the future; YouTube would publish at once. Use \
+             --privacy public to post now"
+        )));
+    }
+    Ok(at.round(jiff::Unit::Second).unwrap_or(at).to_string())
+}
+
+/// Parse independently of the lead time so an existing schedule can be
+/// checked even in its final minute.
+pub(crate) fn parse_time(
+    given: &str,
+    zone: &jiff::tz::TimeZone,
+) -> Result<jiff::Timestamp, CliError> {
     let s = given.trim();
     let at = match s.parse::<jiff::Timestamp>() {
         Ok(t) => t,
@@ -283,13 +299,7 @@ pub fn publish_at(
                 .timestamp()
         }
     };
-    if at < now + jiff::SignedDuration::from_secs(60) {
-        return Err(CliError::Usage(format!(
-            "--publish-at {s} is not in the future; YouTube would publish at once. Use \
-             --privacy public to post now"
-        )));
-    }
-    Ok(at.round(jiff::Unit::Second).unwrap_or(at).to_string())
+    Ok(at)
 }
 
 /// What a session answered about a piece or a status query.

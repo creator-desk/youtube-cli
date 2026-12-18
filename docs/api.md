@@ -208,3 +208,52 @@ holds the file's hash, the title it was given and the video id).
 A PUT to videos with part=snippet replaces the snippet. Preserve title and
 description unless explicitly replaced. Keep category, tags and language settings. Check channel ownership and
 compare writable fields on a fresh read. A failed read does not undo a PUT.
+
+## Staging private videos
+
+Both commands use `channels.list` with `mine=true` and `videos.list` to verify
+the channel, owner, processing and privacy. Each preview costs two reads.
+Before a write they check the video again.
+
+- [videos.update](https://developers.google.com/youtube/data/reference/rest/v3/videos/update)
+  with `part=status` sets `privacyStatus=private` and a future `publishAt`.
+  Preserve `license`, `embeddable` and `publicStatsViewable` explicitly. Omit
+  `selfDeclaredMadeForKids` and `containsSyntheticMedia` so YouTube retains them.
+  Read back the time and visible settings, even after an uncertain result.
+  Check the one-minute lead time just before each dispatch, including
+  after renewing access on a 401. An existing matching time can still be
+  verified during the final minute without sending a new update.
+  YouTube may refuse scheduling a previously published video.
+- [thumbnails.set](https://developers.google.com/youtube/data/reference/rest/v3/thumbnails/set)
+  receives the image bytes at the upload endpoint with `uploadType=media`,
+  `videoId` and the JPEG or PNG content type. The response identifies sizes.
+  YouTube re-encodes images, so a digest of the input only identifies what was sent.
+
+Schedule writes reserve a marker keyed by channel and video under the
+video lock. Compare a fingerprint of the requested settings and time
+against a fresh read to resolve an uncertain write. Pending schedules
+return `schedule_pending`. Pending playlist inserts return
+`playlist_change_pending`. Previews do not clear either marker.
+HTTP 429 rejections return `rate_limited` and allow a later retry.
+When preparation fails before dispatch or renewal fails after a 401, clear
+the marker. Preserve the provider's error and use `write_not_applied` for
+an upstream error without a more specific reason. A lost response from
+the mutation itself still requires verification.
+
+## Private playlists
+
+Read [playlists.list](https://developers.google.com/youtube/data/reference/rest/v3/playlists/list)
+with `mine=true`. Follow every page, including empty intermediate pages, for
+playlists and [playlistItems.list](https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/list).
+Check the selected channel with `channels.list` and video ownership with `videos.list`.
+For [playlists.insert](https://developers.google.com/youtube/data/reference/rest/v3/playlists/insert)
+send the title and description and explicit private status. For
+[playlistItems.insert](https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/insert)
+send a snippet with the playlist ID and a video resource ID. Use 50 units
+per insert plus one per read. A per-channel lock serializes local changes.
+Recheck immediately before insertion and verify by reading back the match.
+An uncertain response starts verification without a second insert.
+A pending marker keyed by channel and normalized title or playlist and video
+survives lost responses and process exits. Refuse a new insert while it exists.
+Clear it after a verified match or a definitive rejection. Require an items
+array and validate any continuation token before using a page for writes.

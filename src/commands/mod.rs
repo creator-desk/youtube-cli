@@ -7,9 +7,12 @@ pub mod channel;
 pub mod check;
 pub mod comments;
 pub mod config;
+mod pending;
+pub mod playlists;
 pub mod posts;
 pub mod profiles;
 pub mod quota;
+pub mod release;
 pub mod studio;
 
 use std::sync::Arc;
@@ -126,6 +129,8 @@ pub struct Ctx {
     pub open: Opener,
     /// How a wait between tries is spent; the tests pass one that returns.
     pub sleep: fn(Duration),
+    /// Read again before sending a time-sensitive schedule change.
+    pub now: fn() -> jiff::Timestamp,
     /// The size of an upload's pieces (a multiple of 256 KiB).
     pub piece: u64,
 }
@@ -171,6 +176,7 @@ impl Ctx {
                 Box::new(pk_cli_auth::oauth::open_browser)
             },
             sleep: std::thread::sleep,
+            now: jiff::Timestamp::now,
             piece: crate::upload::PIECE,
         })
     }

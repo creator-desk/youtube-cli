@@ -31,11 +31,14 @@ and your use of YouTube by the
 <ul>
   <li><strong>Manage your YouTube videos</strong>
     (<code>youtube.upload</code>): to upload the video files you name, with
-    the title, description and settings you give, now or scheduled.</li>
+    the title, description and settings you give, now or scheduled, and
+    to upload the local thumbnail images you choose.</li>
   <li><strong>See, edit, and permanently delete your YouTube videos,
     ratings, comments and captions</strong> (<code>youtube.force-ssl</code>):
     to read your channel, its videos with their counts, and the comments on
-    them; to post the replies you write to comments on your own videos; and
+    them, post your replies on your own videos, schedule existing private
+    videos, read your playlists and their membership, create private
+    playlists, add your videos to your private playlists and
     to set your channel's description and keywords. youtube-cli does not
     delete videos, rate videos, or edit captions.</li>
 </ul>
@@ -58,6 +61,14 @@ comment on anyone else's content.</p>
     OAuth client's id, the channel's id, title, uploads playlist and granted
     permissions, and your defaults), kept so that you can go back to that
     version. It holds no token and no secret.</li>
+  <li><strong>A pending schedule marker</strong> before scheduling a
+    private video. It uses fingerprints of the channel and video identifiers
+    and the proposed settings, including the time, to protect the schedule
+    while verification is outstanding.</li>
+  <li><strong>A pending playlist marker</strong> before an insert. Its
+    filename contains a fingerprint of the channel and playlist title or
+    playlist and video identifiers. The empty marker prevents duplicate
+    inserts until the change is verified or rejected.</li>
   <li><strong>An upload record</strong>, in the same encrypted store: for
     each file you upload, its SHA-256 fingerprint, size and title, the
     channel's id, the
@@ -112,9 +123,13 @@ requirements.</p>
     sign-in.</li>
   <li><code>youtube --profile &lt;NAME&gt; posts forget &lt;sha256&gt;</code> deletes one entry of
     the upload record.</li>
+  <li>Pending playlist and schedule recovery markers are shared by
+    profiles on the same channel. They remain after logout or profile
+    removal. Confirm the outcome in Studio before removing any marker.
+    Follow the <a href="https://github.com/creator-desk/youtube-cli#recovery-markers">README recovery instructions</a>.</li>
   <li>Everything youtube-cli keeps is in the folder
     <code>~/.config/youtube</code> (the settings file, its copy, empty
-    lock files and the encrypted store) and in one keychain item, <code>piekstra.youtube</code>, holding
+    lock files, recovery markers and the encrypted store) and in one keychain item, <code>piekstra.youtube</code>, holding
     the store's key. Deleting both removes all of it.</li>
 </ul>
 
