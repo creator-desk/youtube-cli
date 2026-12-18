@@ -7,6 +7,7 @@ pub mod channel;
 pub mod check;
 pub mod comments;
 pub mod config;
+mod pending;
 pub mod playlists;
 pub mod posts;
 pub mod profiles;

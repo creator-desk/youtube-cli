@@ -63,6 +63,7 @@ pub struct State {
     pub membership: Vec<Value>,
     pub lose_insert: bool,
     pub empty_insert: bool,
+    pub reject_insert: bool,
     pub bad_page: Option<Value>,
     pub lose_thumbnail: bool,
     pub hidden_member_reads: usize,
@@ -393,6 +394,9 @@ impl FakeGoogle {
                 Ok(json_resp(200, json!({"items":st.membership})))
             }
             ("POST", "playlists" | "playlistItems") => {
+                if st.reject_insert {
+                    return Ok(json_resp(429, json!({"error":{"message":"Please wait"}})));
+                }
                 let mut body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
                 if route == "playlists" {
                     assert_eq!(query["part"], "snippet,status");

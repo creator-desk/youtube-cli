@@ -478,6 +478,9 @@ pub fn youtube_error(resp: &HttpResponse) -> CliError {
             .because(Reason::CredentialRefused)
             .with_remedy(login_remedy()),
         (403, _) => CliError::Auth(text).because(Reason::Forbidden),
+        (429, _) => CliError::Upstream(text)
+            .because(Reason::Provider("rate_limited"))
+            .with_remedy("Wait for the rate limit to clear before trying again"),
         (404, _) => CliError::NotFound(text),
         (400, _) => CliError::Upstream(text).because(Reason::BadRequest),
         _ => CliError::Upstream(text),

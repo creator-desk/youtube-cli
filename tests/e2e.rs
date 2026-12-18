@@ -3148,3 +3148,84 @@ fn stale_playlist_reads_never_authorize_another_insert() {
     assert_eq!(result["more"], true);
     assert_eq!(result["items"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn lost_schedule_cannot_be_replaced_while_reads_lag() {
+    let dir = temp_dir();
+    let g = staged_google();
+    g.state.borrow_mut().lose_video_response = true;
+    g.state.borrow_mut().stale_video_reads = 30;
+    let run = |at, dry| {
+        let (ctx, _) = signed_in(&dir);
+        youtube::commands::release::schedule(&ctx, "vid00000002", at, dry, !dry, &g)
+    };
+    let first = "2099-02-01T13:00:00Z";
+    let second = "2099-02-02T13:00:00Z";
+    for (at, dry) in [
+        (first, false),
+        (second, true),
+        (second, false),
+        (first, false),
+    ] {
+        let e = run(at, dry).unwrap_err();
+        assert_eq!(
+            e.reason(),
+            Some(pk_cli_core::Reason::Provider("schedule_pending"))
+        );
+        assert!(e.remedy().unwrap().contains("Inspect Studio"));
+    }
+    g.state.borrow_mut().stale_video_reads = 0;
+    assert_eq!(run(second, false).unwrap_err().exit_code(), 2);
+    assert_eq!(run(first, false).unwrap()["changed"], false);
+    assert_eq!(g.count("PUT", "/videos"), 1);
+    assert!(!std::fs::read_dir(dir).unwrap().any(|e| e
+        .unwrap()
+        .path()
+        .extension()
+        .is_some_and(|v| v == "pending")));
+}
+
+#[test]
+fn playlist_rejections_release_the_marker_but_bad_readbacks_keep_it() {
+    use youtube::cli::{PlaylistWrite, PlaylistsCmd};
+    let g = FakeGoogle::new();
+    let (ctx, _) = signed_in(&temp_dir());
+    let create = |dry_run| {
+        youtube::commands::playlists::document(
+            &ctx,
+            &PlaylistsCmd::CreatePrivate {
+                title: "Samples".into(),
+                description: String::new(),
+                write: PlaylistWrite {
+                    dry_run,
+                    force: !dry_run,
+                },
+            },
+            &g,
+        )
+    };
+    g.state.borrow_mut().reject_insert = true;
+    let e = create(false).unwrap_err();
+    assert_eq!(
+        e.reason(),
+        Some(pk_cli_core::Reason::Provider("rate_limited"))
+    );
+    assert!(e.to_string().contains("429"));
+    g.state.borrow_mut().reject_insert = false;
+    g.state.borrow_mut().hidden_collection_reads = 30;
+    let pending = Some(pk_cli_core::Reason::Provider("playlist_change_pending"));
+    for dry in [false, true, false] {
+        let e = create(dry).unwrap_err();
+        assert_eq!(e.reason(), pending);
+        assert!(e.remedy().unwrap().contains("Inspect Studio"));
+    }
+    g.state.borrow_mut().hidden_collection_reads = 0;
+    g.state.borrow_mut().collections[0]["snippet"]["description"] = Value::Bool(false);
+    assert_eq!(create(false).unwrap_err().exit_code(), 5);
+    g.state.borrow_mut().hidden_collection_reads = 30;
+    assert_eq!(create(false).unwrap_err().reason(), pending);
+    g.state.borrow_mut().hidden_collection_reads = 0;
+    g.state.borrow_mut().collections[0]["snippet"]["description"] = Value::from("");
+    assert_eq!(create(false).unwrap()["changed"], false);
+    assert_eq!(g.count("POST", "/playlists"), 2);
+}

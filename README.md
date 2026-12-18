@@ -461,9 +461,20 @@ A preview has `verified` false. A successful write or an existing match
 has `verified` true. Inspect Studio before retrying an uncertain write.
 Avoid concurrent changes from Studio or another device.
 
-Before an insert the CLI saves an empty recovery marker beside the refresh
+### Recovery markers
+
+An unresolved insert returns `playlist_change_pending`. A pending release
+returns `schedule_pending`. The remedy identifies the marker. Previews
+check it without changing it. A rejected request with HTTP 429 returns
+`rate_limited` and leaves no new marker. Wait for the limit to clear.
+
+Before scheduling, the CLI stores a fingerprint of the proposed status and
+time in a marker specific to the channel and video. Before inserting into
+a playlist or creating one, it saves an empty marker beside the refresh
 lock. An uncertain result keeps that marker and blocks duplicate inserts
-even across restarts. Run the same command again to check for the saved
+even across restarts, logout or profile removal. The same safeguard prevents
+replacing an uncertain schedule. Run the original command with the same
+settings and time to check for the saved
 change. A verified match clears the marker. Only if Studio confirms the
 change never landed and no other writer is running, remove the specific
 marker named in the error before trying again.
@@ -485,7 +496,7 @@ youtube --profile work posts schedule vid00000002 --publish-at 2099-02-01T13:00:
   A matching time is a no-op. Change or remove a different time in Studio.
   `post-schedule/v1` includes `id`, `channel_id`, `scheduled_at` (UTC),
   `dry_run`, `changed` and `verified`. Previews never set `verified` true.
-  If verification fails, inspect Studio before retrying.
+  If verification fails, inspect Studio and follow [recovery instructions](#recovery-markers) before retrying.
 - Use a JPEG or PNG up to 50 MiB (2 MiB for Movies). The preview checks the
   file size and signature. YouTube decides whether the image and video qualify.
   `post-thumbnail/v1` includes `id`, `channel_id`, `sha256`, `bytes`,

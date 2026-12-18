@@ -6,7 +6,9 @@ use serde_json::{json, Value};
 
 use super::{
     channel::{may_have_landed, READ_BACK_WAITS},
-    check_id, Ctx,
+    check_id,
+    pending::Pending,
+    Ctx,
 };
 use crate::{
     cli::{PlaylistWrite, PlaylistsCmd},
@@ -62,7 +64,7 @@ fn mine<T: Transport>(
                 .as_str()
                 .ok_or_else(incomplete)?;
             let mut row = json!({"id":id,"title":title,"privacy":privacy,
-            "description":snippet["description"].as_str().unwrap_or_default()});
+            "description":snippet["description"].as_str().ok_or_else(incomplete)?});
             if let Some(count) = youtube::count(&p["contentDetails"]["itemCount"]) {
                 row["item_count"] = json!(count);
             }
@@ -84,15 +86,12 @@ enum Change<'a> {
 }
 
 impl Change<'_> {
-    fn marker(&self, ctx: &Ctx, channel: &str) -> std::path::PathBuf {
+    fn marker(&self, ctx: &Ctx, channel: &str) -> Pending {
         let key = match self {
             Self::Create { title, .. } => json!([channel, "create", title.trim().to_lowercase()]),
             Self::Add { playlist, video } => json!([channel, "add", playlist, video]),
         };
-        let digest = ledger::sha256_text(&key.to_string());
-        ctx.lock
-            .path()
-            .with_file_name(format!("playlist-{digest}.pending"))
+        Pending::playlist(ctx, &key.to_string())
     }
 
     fn lookup<T: Transport>(
@@ -239,7 +238,9 @@ pub fn document<T: Transport>(ctx: &Ctx, cmd: &PlaylistsCmd, t: &T) -> Result<Va
     let mut id = lookup()?;
     let marker = action.marker(ctx, &ch.id);
     let mut changed = id.is_none();
-    if !dry_run {
+    if dry_run {
+        marker.check(!changed)?;
+    } else {
         if changed {
             confirm::confirm(force, &format!("{prompt} on channel {}?", ch.id))?;
         }
@@ -248,13 +249,14 @@ pub fn document<T: Transport>(ctx: &Ctx, cmd: &PlaylistsCmd, t: &T) -> Result<Va
         if let Some(found) = lookup()? {
             id = Some(found);
             changed = false;
-            clear_marker(&marker)?;
+            marker.check(true)?;
+            marker.clear()?;
         } else if !changed {
             return Err(CliError::Usage("Playlist changed. Preview again".into()));
         } else {
             // The lock serializes processes. The marker survives a crash or lagging
             // read after the lock is released, so a second caller cannot insert.
-            reserve(&marker)?;
+            marker.reserve()?;
             let expected = match action.insert(&s) {
                 Ok(response) => response["id"]
                     .as_str()
@@ -262,7 +264,7 @@ pub fn document<T: Transport>(ctx: &Ctx, cmd: &PlaylistsCmd, t: &T) -> Result<Va
                     .map(str::to_owned),
                 Err(e) if may_have_landed(&e) => None,
                 Err(e) => {
-                    clear_marker(&marker)?;
+                    marker.clear()?;
                     return Err(e);
                 }
             };
@@ -272,7 +274,7 @@ pub fn document<T: Transport>(ctx: &Ctx, cmd: &PlaylistsCmd, t: &T) -> Result<Va
                 }
                 match lookup() {
                     Ok(Some(found)) if expected.as_ref().is_none_or(|id| *id == found) => {
-                        clear_marker(&marker)?;
+                        marker.clear()?;
                         id = Some(found);
                         break;
                     }
@@ -281,7 +283,7 @@ pub fn document<T: Transport>(ctx: &Ctx, cmd: &PlaylistsCmd, t: &T) -> Result<Va
                 }
             }
             if id.is_none() {
-                return Err(uncertain(&marker));
+                return Err(marker.uncertain());
             }
         }
     }
@@ -299,37 +301,4 @@ pub fn document<T: Transport>(ctx: &Ctx, cmd: &PlaylistsCmd, t: &T) -> Result<Va
     doc["verified"] = json!(!dry_run);
 
     Ok(doc)
-}
-
-fn uncertain(path: &std::path::Path) -> CliError {
-    CliError::Upstream(format!(
-        "A playlist change may be pending. Inspect Studio before retrying. Recovery marker: {}",
-        path.display()
-    ))
-}
-
-fn reserve(path: &std::path::Path) -> Result<(), CliError> {
-    let mut options = std::fs::OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.write(true).create_new(true).open(path) {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(uncertain(path)),
-        Err(e) => Err(CliError::Other(format!(
-            "Cannot record pending playlist change: {e}"
-        ))),
-    }
-}
-
-fn clear_marker(path: &std::path::Path) -> Result<(), CliError> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(CliError::Other(format!(
-            "Cannot clear playlist recovery marker. Inspect Studio: {e}"
-        ))),
-    }
 }

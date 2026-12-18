@@ -226,6 +226,13 @@ Before a write they check the video again.
   `videoId` and the JPEG or PNG content type. The response identifies sizes.
   YouTube re-encodes images, so a digest of the input only identifies what was sent.
 
+Schedule writes reserve a marker keyed by channel and video under the
+video lock. Compare a fingerprint of the requested settings and time
+against a fresh read to resolve an uncertain write. Pending schedules
+return `schedule_pending`. Pending playlist inserts return
+`playlist_change_pending`. Previews do not clear either marker.
+HTTP 429 rejections return `rate_limited` and allow a later retry.
+
 ## Private playlists
 
 Read [playlists.list](https://developers.google.com/youtube/data/reference/rest/v3/playlists/list)

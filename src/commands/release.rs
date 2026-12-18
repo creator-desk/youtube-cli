@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     channel::{may_have_landed, READ_BACK_WAITS},
+    pending::Pending,
     posts::video_lock,
     Ctx,
 };
@@ -97,19 +98,36 @@ pub fn schedule<T: Transport>(
     let original = read()?;
     let status = replacement(&original, &at)?;
     let mut changed = !same_time(&original, &at)?;
-    if changed && !dry_run {
-        confirm::confirm(
-            force,
-            &format!("Publish {id} on channel {} at {at}?", channel.id),
-        )?;
+    let intent = json!([status, original["selfDeclaredMadeForKids"]]);
+    let marker = Pending::schedule(ctx, &channel.id, id, &intent.to_string());
+    if dry_run {
+        marker.check(!changed)?;
+    } else {
+        if changed {
+            confirm::confirm(
+                force,
+                &format!("Publish {id} on channel {} at {at}?", channel.id),
+            )?;
+        }
         let _lock = video_lock(ctx, &channel.id, id)?;
         let mut update = || {
             let current = read()?;
             if same_time(&current, &at)? {
+                let readback = json!([
+                    replacement(&current, &at)?,
+                    current["selfDeclaredMadeForKids"]
+                ]);
+                if readback != intent {
+                    return Err(CliError::Usage(
+                        "Video settings changed. Check Studio".into(),
+                    ));
+                }
+                marker.check(true)?;
                 changed = false;
-                return Ok(());
+                return marker.clear();
             }
-            if current != original {
+            marker.check(false)?;
+            if !changed || current != original {
                 return Err(CliError::Usage(
                     "Video settings changed. Preview again".into(),
                 ));
@@ -117,8 +135,10 @@ pub fn schedule<T: Transport>(
             // Confirmation, lock contention and reads can outlive a short lead time.
             upload::publish_at(&at, &zone, Timestamp::now())?;
             let body = json!({"id":id,"status":status});
+            marker.reserve()?;
             if let Err(e) = s.write("PUT", "videos", &[("part", "status".into())], &body) {
                 if !may_have_landed(&e) {
+                    marker.clear()?;
                     return Err(e);
                 }
             }
@@ -133,15 +153,13 @@ pub fn schedule<T: Transport>(
                             && v["selfDeclaredMadeForKids"]
                                 == original["selfDeclaredMadeForKids"] =>
                     {
-                        return Ok(())
+                        return marker.clear()
                     }
                     Err(e) if !may_have_landed(&e) => break,
                     _ => {}
                 }
             }
-            Err(CliError::Upstream(format!(
-                "Release may be scheduled. Check {id} in Studio before retrying"
-            )))
+            Err(marker.uncertain())
         };
         update()?;
     }
