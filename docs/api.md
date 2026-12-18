@@ -73,8 +73,8 @@ Bearer`, except the upload.
   on a later list call. With a dry run, `studio check` hashes only the
   serialized `request` using the same method as the uploader. This covers
   neither the file nor subscriber notifications. The local record must
-  match the profile, channel and video ID. A missing, incomplete or
-  mismatched record leaves `synthetic_media_submitted` null.
+  match the profile, channel and video ID. For a missing, incomplete or
+  mismatched record the report omits `synthetic_media_submitted`.
 - Studio and player links are for the owner. Browser sessions are independent
   of the CLI's sign-in.
 

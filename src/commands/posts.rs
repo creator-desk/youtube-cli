@@ -1087,11 +1087,37 @@ pub(super) fn video_lock(
     ctx: &Ctx,
     channel: &str,
     id: &str,
-) -> pk_cli_auth::refresh_lock::RefreshLock {
+) -> Result<pk_cli_core::lock_file::Held, CliError> {
     let key = ledger::sha256_text(&format!("{channel}/{id}"));
-    pk_cli_auth::refresh_lock::RefreshLock::at(
-        ctx.lock.path().with_file_name(format!("video-{key}.lock")),
+    edit_lock(ctx, &format!("video-{key}.lock"), "video")
+}
+
+pub(super) fn edit_lock(
+    ctx: &Ctx,
+    file: &str,
+    what: &str,
+) -> Result<pk_cli_core::lock_file::Held, CliError> {
+    use pk_cli_core::lock_file::{acquire, Refused};
+    use std::time::Duration;
+    let path = ctx.lock.path().with_file_name(file);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| CliError::Other(format!("Cannot prepare the {what} edit lock: {e}")))?;
+    }
+    acquire(
+        &path,
+        Duration::from_secs(75),
+        Duration::from_millis(100),
+        || {},
     )
+    .map_err(|reason| match reason {
+        Refused::Held => CliError::Upstream(format!(
+            "Another {what} edit is still running. Retry after it finishes"
+        )),
+        Refused::Broken { step, error } => {
+            CliError::Other(format!("Error {step} the {what} edit lock: {error}"))
+        }
+    })
 }
 
 pub fn edit_fields<T: Transport>(
@@ -1141,50 +1167,48 @@ pub fn edit_fields<T: Transport>(
             &youtube::channel_info(&youtube::my_channel_item(&session)?)?.id,
             &channel.id,
         )?;
-        video_lock(ctx, &channel.id, id).hold(|| {
-            // Refresh untouched fields after confirmation. Refuse to overwrite a
-            // competing change to either field the caller actually supplied.
-            let mut body = current_snippet(&read()?)?;
-            for (key, value) in [("title", title), ("description", description)] {
-                if let Some(text) = value {
-                    if body["snippet"][key] != original["snippet"][key] {
-                        return Err(CliError::Usage(format!(
-                            "The {key} changed. Preview it again before editing"
-                        )));
-                    }
-                    body["snippet"][key] = json!(text);
+        let _lock = video_lock(ctx, &channel.id, id)?;
+        // Refresh untouched fields after confirmation. Refuse to overwrite a
+        // competing change to either field the caller actually supplied.
+        let mut body = current_snippet(&read()?)?;
+        for (key, value) in [("title", title), ("description", description)] {
+            if let Some(text) = value {
+                if body["snippet"][key] != original["snippet"][key] {
+                    return Err(CliError::Usage(format!(
+                        "The {key} changed. Preview it again before editing"
+                    )));
                 }
+                body["snippet"][key] = json!(text);
             }
-            if let Err(e) = session.write("PUT", "videos", &[("part", "snippet".into())], &body) {
-                if !super::channel::may_have_landed(&e) {
-                    return Err(e);
+        }
+        if let Err(e) = session.write("PUT", "videos", &[("part", "snippet".into())], &body) {
+            if !super::channel::may_have_landed(&e) {
+                return Err(e);
+            }
+        }
+        let mut verified = false;
+        for wait in std::iter::once(0).chain(super::channel::READ_BACK_WAITS) {
+            if wait > 0 {
+                (ctx.sleep)(std::time::Duration::from_secs(wait));
+            }
+            match read() {
+                Ok(after) if current_snippet(&after).as_ref().ok() == Some(&body) => {
+                    final_description = saved_description(&after).to_owned();
+                    verified = true;
+                    break;
                 }
+                Err(e) if !super::channel::may_have_landed(&e) => break,
+                _ => {}
             }
-            let mut verified = false;
-            for wait in std::iter::once(0).chain(super::channel::READ_BACK_WAITS) {
-                if wait > 0 {
-                    (ctx.sleep)(std::time::Duration::from_secs(wait));
-                }
-                match read() {
-                    Ok(after) if current_snippet(&after).as_ref().ok() == Some(&body) => {
-                        final_description = saved_description(&after).to_owned();
-                        verified = true;
-                        break;
-                    }
-                    Err(e) if !super::channel::may_have_landed(&e) => break,
-                    _ => {}
-                }
-            }
-            if !verified {
-                let inspect = ctx.profile()?.command(&format!("posts get {id} --json"));
-                return Err(CliError::Upstream(format!(
-                    "Could not verify the update. Run `{inspect}` before retrying"
-                )));
-            }
-            Ok(())
-        })?;
+        }
+        if !verified {
+            let inspect = ctx.profile()?.command(&format!("posts get {id} --json"));
+            return Err(CliError::Upstream(format!(
+                "Could not verify the update. Run `{inspect}` before retrying"
+            )));
+        }
     }
-    let mut result = json!({"description":final_description,"id":id,"dry_run":dry_run,"changed":changed,"verified":!dry_run});
+    let mut result = json!({"id":id,"description":final_description,"dry_run":dry_run,"changed":changed,"verified":!dry_run});
     if let Some(d) = description {
         result["description"] = json!(d);
         if let Some(old) = before.as_str() {

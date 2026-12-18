@@ -192,13 +192,13 @@ youtube --profile work studio check vid00000002 --draft upload.json --open
 ```
 
 For a video longer than 15 minutes, look for `can_upload_over_15_minutes`
-to be true. An eligible channel still needs verification. An unknown
-status produces null.
+to be true. An eligible channel still needs verification. When eligibility is
+unknown, the report omits `can_upload_over_15_minutes`.
 
 The video report separates visibility and scheduled publication from
 processing, errors and warnings. Source dimensions describe the uploaded
-file. The player may still be preparing some resolutions. Missing values
-appear as null. A successful command means the report was retrieved.
+file. The player may still be preparing some resolutions. Unavailable optional
+fields are omitted. Without `--draft`, `upload_evidence` is null. A successful command means the report was retrieved.
 It makes no decision about publication.
 
 Use `--draft` with the original JSON output of `posts create --dry-run`

@@ -2725,6 +2725,10 @@ fn studio_checks_channel_and_owner_before_reporting() {
     ] {
         g.state.borrow_mut().channel["status"]["longUploadsStatus"] = json!(value);
         let report = channel_doc(&ctx, &g).unwrap();
+        assert_eq!(
+            report.get("can_upload_over_15_minutes").is_none(),
+            want.is_null()
+        );
         assert_eq!(report["can_upload_over_15_minutes"], want);
         assert_eq!(report["verification_url"].is_string(), value == "eligible");
     }
@@ -2847,6 +2851,7 @@ fn title_edits_preserve_other_fields_and_refuse_competing_edits() {
     assert_eq!(edit(title, None, false, false).unwrap_err().exit_code(), 6);
     assert_eq!(g.calls(), 0);
     let preview = edit(title, None, true, false).unwrap();
+    assert_eq!(preview.as_object().unwrap().keys().next().unwrap(), "id");
     assert_eq!(preview["previous_title"], "Test short two");
     assert_eq!(preview["title"], "New title");
     assert!(preview["description"].is_string());
