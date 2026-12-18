@@ -210,13 +210,21 @@ pub fn thumbnail<T: Transport>(
             ));
         }
         let url = format!("{}/thumbnails/set", s.upload_base.trim_end_matches('/'));
-        let response = s.send(false, || {
-            HttpRequest::new("POST", url.clone())
-                .query(&[("videoId", id.to_owned()), ("uploadType", "media".into())])
-                .header("Content-Type", mime)
-                .bytes(image.clone())
-        })?;
-        let result = parse(&response)?;
+        let result = s
+            .send(false, || {
+                HttpRequest::new("POST", url.clone())
+                    .query(&[("videoId", id.to_owned()), ("uploadType", "media".into())])
+                    .header("Content-Type", mime)
+                    .bytes(image.clone())
+            })
+            .and_then(|response| parse(&response))
+            .map_err(|e| {
+                if may_have_landed(&e) {
+                    e.with_remedy("Thumbnail may have changed. Inspect Studio before retrying")
+                } else {
+                    e
+                }
+            })?;
         if !result["items"][0]
             .as_object()
             .is_some_and(|sizes| sizes.values().any(|v| v["url"].is_string()))

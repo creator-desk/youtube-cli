@@ -3033,6 +3033,12 @@ fn thumbnail_checks_input_and_sends_one_binary_body() {
     g.state.borrow_mut().videos[0]["snippet"]["channelId"] = Value::Null;
     assert!(set(false, true).is_err());
     assert_eq!(g.count("POST", "/thumbnails/set"), 1);
+    let g = staged_google();
+    g.state.borrow_mut().lose_thumbnail = true;
+    let err = youtube::commands::release::thumbnail(&ctx, "vid00000002", &path, false, true, &g)
+        .unwrap_err();
+    assert!(err.remedy().unwrap().contains("Inspect Studio"));
+    assert_eq!(g.count("POST", "/thumbnails/set"), 1);
 }
 
 #[test]
@@ -3054,18 +3060,24 @@ fn playlists_are_private_checked_and_recovered_without_repeat_inserts() {
     assert_eq!(run(create(false, false)).unwrap_err().exit_code(), 6);
     assert_eq!(run(add(false, false)).unwrap_err().exit_code(), 6);
     assert_eq!(g.calls(), 0);
-    assert!(run(add(true, false)).is_err());
+    assert_eq!(run(add(true, false)).unwrap_err().exit_code(), 4);
     assert_eq!(run(create(true, false)).unwrap()["changed"], true);
     assert_eq!(g.count("POST", "/playlists"), 0);
+    assert_eq!(run(List { limit: Some(0) }).unwrap_err().exit_code(), 2);
     g.state.borrow_mut().hidden_collection_reads = 1;
+    g.state.borrow_mut().empty_insert = true;
     let created = run(create(false, true)).unwrap();
     assert_eq!(created["id"], "PLtest");
     assert_eq!(created["verified"], true);
-    assert_eq!(run(List).unwrap()["items"][0]["privacy"], "private");
+    assert_eq!(
+        run(List { limit: None }).unwrap()["items"][0]["privacy"],
+        "private"
+    );
     assert_eq!(run(create(false, true)).unwrap()["changed"], false);
     assert_eq!(g.count("POST", "/playlists"), 1);
     assert_eq!(run(add(true, false)).unwrap()["changed"], true);
     assert_eq!(g.count("POST", "/playlistItems"), 0);
+    g.state.borrow_mut().empty_insert = false;
     g.state.borrow_mut().lose_insert = true;
     let added = run(add(false, true)).unwrap();
     assert_eq!(added["verified"], true);
@@ -3079,4 +3091,60 @@ fn playlists_are_private_checked_and_recovered_without_repeat_inserts() {
     assert_eq!(run(create(false, true)).unwrap_err().exit_code(), 2);
     assert_eq!(g.count("POST", "/playlists"), 1);
     assert_eq!(g.count("POST", "/playlistItems"), 1);
+}
+
+#[test]
+fn stale_playlist_reads_never_authorize_another_insert() {
+    use youtube::cli::{PlaylistWrite, PlaylistsCmd::*};
+    let g = FakeGoogle::new();
+    let dir = temp_dir();
+    let run = |cmd| {
+        let (ctx, _) = signed_in(&dir);
+        youtube::commands::playlists::document(&ctx, &cmd, &g)
+    };
+    let write = || PlaylistWrite {
+        dry_run: false,
+        force: true,
+    };
+    let create = || CreatePrivate {
+        title: "Samples".into(),
+        description: "Demo".into(),
+        write: write(),
+    };
+    let add = || Add {
+        playlist: "PLtest".into(),
+        video: "vid00000002".into(),
+        write: write(),
+    };
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"items":false}),
+        serde_json::json!({"items":[],"nextPageToken":2}),
+    ] {
+        g.state.borrow_mut().bad_page = Some(bad);
+        assert_eq!(run(create()).unwrap_err().exit_code(), 5);
+    }
+    assert_eq!(g.count("POST", "/playlists"), 0);
+    g.state.borrow_mut().bad_page = None;
+    g.state.borrow_mut().lose_insert = true;
+    g.state.borrow_mut().hidden_collection_reads = 30;
+    for _ in 0..2 {
+        assert_eq!(run(create()).unwrap_err().exit_code(), 5);
+    }
+    assert_eq!(g.count("POST", "/playlists"), 1);
+    g.state.borrow_mut().hidden_collection_reads = 0;
+    assert_eq!(run(create()).unwrap()["changed"], false);
+    g.state.borrow_mut().hidden_member_reads = 30;
+    for _ in 0..2 {
+        assert_eq!(run(add()).unwrap_err().exit_code(), 5);
+    }
+    assert_eq!(g.count("POST", "/playlistItems"), 1);
+    g.state.borrow_mut().hidden_member_reads = 0;
+    assert_eq!(run(add()).unwrap()["changed"], false);
+    let mut second = g.state.borrow().collections[0].clone();
+    second["id"] = Value::from("PLsecond");
+    g.state.borrow_mut().collections.push(second);
+    let result = run(List { limit: Some(1) }).unwrap();
+    assert_eq!(result["more"], true);
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
 }

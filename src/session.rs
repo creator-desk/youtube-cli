@@ -348,6 +348,18 @@ impl<'a, T: Transport> Session<'a, T> {
                 q.push(("pageToken", t.clone()));
             }
             let page = self.get(path, &q)?;
+            // An absent playlist or membership can authorize an insert. Never
+            // mistake a malformed page for proof that the item is absent.
+            if matches!(path, "playlists" | "playlistItems")
+                && (!page["items"].is_array()
+                    || page
+                        .get("nextPageToken")
+                        .is_some_and(|v| v.as_str().is_none_or(|t| t.trim().is_empty())))
+            {
+                return Err(CliError::Upstream(
+                    "Incomplete playlist page. Check YouTube Studio".into(),
+                ));
+            }
             if let Some(items) = page["items"].as_array() {
                 out.extend(items.iter().cloned());
             }

@@ -141,6 +141,11 @@ fn info_declares_the_spec_the_profile_and_the_build() {
     let (code, v, _) = run(&["info"]);
     assert_eq!(code, 0);
     assert_eq!(v["schema"], "cli-info/v1");
+    assert!(v["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "playlists"));
     assert_eq!(v["name"], "youtube");
     assert_eq!(v["auth"]["method"], "browser-session");
     assert_eq!(v["profiles"], serde_json::json!(["social/v1"]));

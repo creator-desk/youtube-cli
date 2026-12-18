@@ -99,7 +99,7 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 | `studio channel` | Check long upload access on the signed-in channel | `studio-channel/v1` |
 | `studio check <ID>` | Review a video, inspect its upload evidence and link to Studio | `studio-check/v1` |
 | `setup-check` | Saved setup steps and the next action | `setup-check/v1` |
-| `playlists list` | List this channel's playlists | `playlist-list/v1` |
+| `playlists list [--limit N]` (alias `ls`) | List this channel's playlists | `playlist-list/v1` |
 | `playlists create-private --title <TITLE> [--description <TEXT>]` | Create or reuse a private playlist | `playlist-create/v1` |
 | `playlists add <PLAYLIST> <VIDEO>` | Add an owned video to a private playlist | `playlist-add/v1` |
 | `posts schedule <ID> --publish-at <TIME>` | Schedule a private upload for public release | `post-schedule/v1` |
@@ -452,7 +452,7 @@ the playlist. Ambiguous titles, including case differences, stop creation.
 Adding a video checks both owners and skips an existing membership.
 The command accepts only private playlists and leaves video visibility alone.
 
-All three documents include `channel_id`. The list returns `items` with
+All three documents include `channel_id`. The list reports `more` when a limit leaves results unread. Writes check every page. The list returns `items` with
 `id`, `title`, `description`, `privacy` and `item_count` when available.
 Creation reports `title`, `description`, `privacy` and the playlist `id`
 when known. Adding reports `playlist_id`, `video_id` and the membership `id`
@@ -460,6 +460,13 @@ when known. Both writes include `dry_run`, `changed` and `verified`.
 A preview has `verified` false. A successful write or an existing match
 has `verified` true. Inspect Studio before retrying an uncertain write.
 Avoid concurrent changes from Studio or another device.
+
+Before an insert the CLI saves an empty recovery marker beside the refresh
+lock. An uncertain result keeps that marker and blocks duplicate inserts
+even across restarts. Run the same command again to check for the saved
+change. A verified match clears the marker. Only if Studio confirms the
+change never landed and no other writer is running, remove the specific
+marker named in the error before trying again.
 
 ## Prepare an existing private upload
 

@@ -62,6 +62,10 @@ pub struct State {
     pub collections: Vec<Value>,
     pub membership: Vec<Value>,
     pub lose_insert: bool,
+    pub empty_insert: bool,
+    pub bad_page: Option<Value>,
+    pub lose_thumbnail: bool,
+    pub hidden_member_reads: usize,
     pub hidden_collection_reads: usize,
     pub stale_video_reads: usize,
     pub previous_video: Option<Value>,
@@ -197,6 +201,9 @@ impl FakeGoogle {
 
         if path == "/upload/youtube/v3/thumbnails/set" {
             assert_eq!(req.method, "POST");
+            if st.lose_thumbnail {
+                return Err(CliError::Upstream("lost reply".into()));
+            }
             assert_eq!(query["uploadType"], "media");
             assert_eq!(query["videoId"], "vid00000002");
             assert_eq!(req.header_value("Content-Type"), Some("image/jpeg"));
@@ -362,6 +369,9 @@ impl FakeGoogle {
             }
             ("GET", "playlists") => {
                 assert_eq!(query["mine"], "true");
+                if let Some(page) = &st.bad_page {
+                    return Ok(json_resp(200, page.clone()));
+                }
                 if !query.contains_key("pageToken") {
                     return Ok(json_resp(200, json!({"items":[],"nextPageToken":"later"})));
                 }
@@ -375,6 +385,10 @@ impl FakeGoogle {
             ("GET", "playlistItems") if query["playlistId"] == "PLtest" => {
                 if !query.contains_key("pageToken") {
                     return Ok(json_resp(200, json!({"items":[],"nextPageToken":"later"})));
+                }
+                if !st.membership.is_empty() && st.hidden_member_reads > 0 {
+                    st.hidden_member_reads -= 1;
+                    return Ok(json_resp(200, json!({"items":[]})));
                 }
                 Ok(json_resp(200, json!({"items":st.membership})))
             }
@@ -392,6 +406,9 @@ impl FakeGoogle {
                     assert_eq!(body["snippet"]["resourceId"]["kind"], "youtube#video");
                     body["id"] = json!("member");
                     st.membership.push(body.clone());
+                }
+                if st.empty_insert {
+                    return Ok(json_resp(200, json!({})));
                 }
                 if st.lose_insert {
                     return Err(CliError::Upstream("response lost".into()));

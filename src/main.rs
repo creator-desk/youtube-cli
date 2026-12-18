@@ -37,6 +37,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                     "studio",
                     "accounts",
                     "posts",
+                    "playlists",
                     "comments",
                     "categories",
                     "quota",

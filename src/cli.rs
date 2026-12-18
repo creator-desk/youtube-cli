@@ -194,7 +194,7 @@ pub enum PostsCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Set the cover of a private video. YouTube decides thumbnail eligibility.
+    /// Set the cover of a processed private video. YouTube decides thumbnail eligibility.
     Thumbnail {
         id: String,
         /// JPEG or PNG file.
@@ -537,8 +537,13 @@ pub enum ConfigCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum PlaylistsCmd {
-    /// All playlists owned by the signed-in channel.
-    List,
+    /// List playlists owned by the signed-in channel.
+    #[command(visible_alias = "ls")]
+    List {
+        /// At most this many playlists. Omit to read all pages.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
     /// Create a private playlist, or reuse an exact private match.
     CreatePrivate {
         #[arg(long)]

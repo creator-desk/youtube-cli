@@ -239,3 +239,7 @@ send a snippet with the playlist ID and a video resource ID. Use 50 units
 per insert plus one per read. A per-channel lock serializes local changes.
 Recheck immediately before insertion and verify by reading back the match.
 An uncertain response starts verification without a second insert.
+A pending marker keyed by channel and normalized title or playlist and video
+survives lost responses and process exits. Refuse a new insert while it exists.
+Clear it after a verified match or a definitive rejection. Require an items
+array and validate any continuation token before using a page for writes.
