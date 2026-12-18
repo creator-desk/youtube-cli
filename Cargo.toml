@@ -26,7 +26,7 @@ pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.
 pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
 pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
 pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
-pk-cli-http = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-cli-http = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
 pk-cli-social = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
