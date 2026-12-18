@@ -1,6 +1,6 @@
 //! Private collection management. A lost insert response is reconciled by
 //! reading membership or the owner's exact playlist, never by inserting twice.
-use pk_cli_auth::refresh_lock::RefreshLock;
+
 use pk_cli_core::{confirm, output, transport::Transport, CliError};
 use serde_json::{json, Value};
 
@@ -217,12 +217,8 @@ pub fn document<T: Transport>(ctx: &Ctx, cmd: &PlaylistsCmd, t: &T) -> Result<Va
     if changed && !dry_run {
         confirm::confirm(force, &format!("{prompt} on channel {}?", ch.id))?;
         let key = ledger::sha256_text(&ch.id);
-        let lock = RefreshLock::at(
-            ctx.lock
-                .path()
-                .with_file_name(format!("playlists-{key}.lock")),
-        );
-        id = Some(lock.hold(|| {
+        let _lock = super::posts::edit_lock(ctx, &format!("playlists-{key}.lock"), "playlist")?;
+        let mut insert = || {
             if let Some(id) = lookup()? {
                 changed = false;
                 return Ok(id);
@@ -253,14 +249,21 @@ pub fn document<T: Transport>(ctx: &Ctx, cmd: &PlaylistsCmd, t: &T) -> Result<Va
             Err(CliError::Upstream(
                 "The playlist may have changed. Inspect Studio before retrying".into(),
             ))
-        })?);
+        };
+        id = Some(insert()?);
     }
-    doc["channel_id"] = json!(ch.id);
+    let mut result = json!({"channel_id":ch.id});
+    if let Some(id) = id {
+        result["id"] = json!(id);
+    }
+    result
+        .as_object_mut()
+        .unwrap()
+        .append(doc.as_object_mut().unwrap());
+    let mut doc = result;
     doc["dry_run"] = json!(dry_run);
     doc["changed"] = json!(changed);
     doc["verified"] = json!(!dry_run);
-    if let Some(id) = id {
-        doc["id"] = json!(id);
-    }
+
     Ok(doc)
 }

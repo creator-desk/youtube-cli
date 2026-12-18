@@ -102,7 +102,8 @@ pub fn schedule<T: Transport>(
             force,
             &format!("Publish {id} on channel {} at {at}?", channel.id),
         )?;
-        video_lock(ctx, &channel.id, id).hold(|| {
+        let _lock = video_lock(ctx, &channel.id, id)?;
+        let mut update = || {
             let current = read()?;
             if same_time(&current, &at)? {
                 changed = false;
@@ -141,7 +142,8 @@ pub fn schedule<T: Transport>(
             Err(CliError::Upstream(format!(
                 "Release may be scheduled. Check {id} in Studio before retrying"
             )))
-        })?;
+        };
+        update()?;
     }
     Ok(
         json!({"id":id,"channel_id":channel.id,"scheduled_at":at,"changed":changed,"dry_run":dry_run,"verified":!dry_run}),
@@ -201,30 +203,28 @@ pub fn thumbnail<T: Transport>(
                 channel.id, path
             ),
         )?;
-        video_lock(ctx, &channel.id, id).hold(|| {
-            if read()? != original {
-                return Err(CliError::Usage(
-                    "Video settings changed. Preview again".into(),
-                ));
-            }
-            let url = format!("{}/thumbnails/set", s.upload_base.trim_end_matches('/'));
-            let response = s.send(false, || {
-                HttpRequest::new("POST", url.clone())
-                    .query(&[("videoId", id.to_owned()), ("uploadType", "media".into())])
-                    .header("Content-Type", mime)
-                    .bytes(image.clone())
-            })?;
-            let result = parse(&response)?;
-            if !result["items"][0]
-                .as_object()
-                .is_some_and(|sizes| sizes.values().any(|v| v["url"].is_string()))
-            {
-                return Err(CliError::Upstream(
-                    "Thumbnail may have changed. Inspect Studio before retrying".into(),
-                ));
-            }
-            Ok(())
+        let _lock = video_lock(ctx, &channel.id, id)?;
+        if read()? != original {
+            return Err(CliError::Usage(
+                "Video settings changed. Preview again".into(),
+            ));
+        }
+        let url = format!("{}/thumbnails/set", s.upload_base.trim_end_matches('/'));
+        let response = s.send(false, || {
+            HttpRequest::new("POST", url.clone())
+                .query(&[("videoId", id.to_owned()), ("uploadType", "media".into())])
+                .header("Content-Type", mime)
+                .bytes(image.clone())
         })?;
+        let result = parse(&response)?;
+        if !result["items"][0]
+            .as_object()
+            .is_some_and(|sizes| sizes.values().any(|v| v["url"].is_string()))
+        {
+            return Err(CliError::Upstream(
+                "Thumbnail may have changed. Inspect Studio before retrying".into(),
+            ));
+        }
     }
     Ok(
         json!({"id":id,"channel_id":channel.id,"sha256":digest,"bytes":image.len(),"content_type":mime,"dry_run":dry_run,"accepted":!dry_run}),
