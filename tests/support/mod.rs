@@ -191,6 +191,18 @@ impl FakeGoogle {
             return Ok(json_resp(403, fixture("error_quota.json")));
         }
 
+        if path == "/upload/youtube/v3/thumbnails/set" {
+            assert_eq!(req.method, "POST");
+            assert_eq!(query["uploadType"], "media");
+            assert_eq!(query["videoId"], "vid00000002");
+            assert_eq!(req.header_value("Content-Type"), Some("image/jpeg"));
+            assert_eq!(req.bytes.as_deref().unwrap(), &[255, 216, 255, 1, 255, 217]);
+            return Ok(json_resp(
+                200,
+                json!({"items":[{"default":{"url":"https://example.org/sample.jpg"}}]}),
+            ));
+        }
+
         // The upload protocol.
         if path == "/upload/youtube/v3/videos" && req.method == "POST" {
             assert_eq!(
@@ -347,6 +359,26 @@ impl FakeGoogle {
             ("GET", "playlistItems") => {
                 assert_eq!(query.get("playlistId").map(String::as_str), Some(UPLOADS));
                 Ok(json_resp(200, fixture("playlist_items.json")))
+            }
+            ("PUT", "videos") if query["part"] == "status" => {
+                let body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+                assert_eq!(body["id"], st.videos[0]["id"]);
+                assert!(body.get("snippet").is_none());
+                assert_eq!(body["status"].as_object().unwrap().len(), 5);
+                st.previous_video = Some(st.videos[0].clone());
+                for key in [
+                    "license",
+                    "embeddable",
+                    "publicStatsViewable",
+                    "privacyStatus",
+                    "publishAt",
+                ] {
+                    st.videos[0]["status"][key] = body["status"][key].clone();
+                }
+                if st.lose_video_response {
+                    return Err(CliError::Upstream("response lost".into()));
+                }
+                Ok(json_resp(200, st.videos[0].clone()))
             }
             ("PUT", "videos") => {
                 assert_eq!(query["part"], "snippet");

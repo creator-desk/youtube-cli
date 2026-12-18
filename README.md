@@ -99,6 +99,8 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 | `studio channel` | Check long upload access on the signed-in channel | `studio-channel/v1` |
 | `studio check <ID>` | Review a video, inspect its upload evidence and link to Studio | `studio-check/v1` |
 | `setup-check` | Saved setup steps and the next action | `setup-check/v1` |
+| `posts schedule <ID> --publish-at <TIME>` | Schedule a private upload for public release | `post-schedule/v1` |
+| `posts thumbnail <ID> <IMAGE>` | Replace a private upload's cover | `post-thumbnail/v1` |
 | `posts edit <ID> [--title …] [--description …]` | Set a title, description or both | `post-update/v1` |
 | `posts get <ID>` | One video with its counts | `post/v1` |
 | `posts uploads` | The local upload ledger | `upload-list/v1` |
@@ -116,9 +118,9 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 Every command but `profiles`, `quota`, `config`, `auth set-client` and
 the standard ones takes the required `--profile <NAME>` (Profiles, above).
 Every command takes `--json` and prints one JSON document. Every write
-(`posts create`, `posts edit`, `comments reply`, `channel set`, `posts forget`, `api` with
+(`posts create`, `posts edit`, `posts schedule`, `posts thumbnail`, `comments reply`, `channel set`, `posts forget`, `api` with
 a method other than GET) asks first, takes `--force` to skip the question,
-and exits 6 when it cannot ask. `posts edit`, `posts create`, `comments reply`, `channel
+and exits 6 when it cannot ask. `posts schedule`, `posts thumbnail`, `posts edit`, `posts create`, `comments reply`, `channel
 set` and `posts forget` take `--dry-run`. Exit codes: 0 ok, 1 other, 2 usage, 3 auth, 4 not found,
 5 upstream (YouTube, the network, the quota) or the config lock still held
 after 10 seconds (the config was not changed; run it again), 6 confirmation required.
@@ -431,6 +433,34 @@ Run `youtube --profile <NAME> setup-check --json` for a read-only
 does not prove current access. Both next fields are null when the client ID,
 saved channel and recorded scopes are present. The check reads neither the
 vault nor Google. Use `youtube --profile <NAME> auth status --check` for a live check.
+
+## Prepare an existing private upload
+
+Both commands check the signed-in channel, ownership and completed processing.
+Start with a preview. Omit `--dry-run` to apply after confirmation. A scheduled
+video becomes public at the chosen time even if this computer is offline.
+
+```sh
+youtube --profile work posts thumbnail vid00000002 cover.jpg --dry-run
+youtube --profile work posts schedule vid00000002 --publish-at 2099-02-01T13:00:00Z --dry-run
+```
+
+- Use an explicit offset or UTC. A local time uses the configured zone.
+  Allow at least one minute plus time for confirmation and network requests.
+  Check copyright restrictions, the disclosure and playback in Studio first.
+  A matching time is a no-op. Change or remove a different time in Studio.
+  `post-schedule/v1` includes `id`, `channel_id`, `scheduled_at` (UTC),
+  `dry_run`, `changed` and `verified`. Previews never set `verified` true.
+  If verification fails, inspect Studio before retrying.
+- Use a JPEG or PNG up to 50 MiB (2 MiB for Movies). The preview checks the
+  file size and signature. YouTube decides whether the image and video qualify.
+  `post-thumbnail/v1` includes `id`, `channel_id`, `sha256`, `bytes`,
+  `content_type`, `dry_run` and `accepted`. Acceptance means YouTube returned
+  thumbnail sizes. Allow time for cached images to update. Check Studio if
+  the response was lost. A repeat sends the image again.
+- Avoid concurrent Studio edits. A local per-video lock protects the final
+  read and write among copies of this CLI using the same home directory.
+  External changes can still race the write.
 
 ## Edit a video
 

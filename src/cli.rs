@@ -178,6 +178,31 @@ pub struct SetClientArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PostsCmd {
+    /// Schedule a processed private video for public release. Never replaces another time.
+    Schedule {
+        id: String,
+        /// Future RFC 3339 timestamp, or a local time in the configured zone.
+        #[arg(long)]
+        publish_at: String,
+        /// Check the video and preview without scheduling.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip confirmation for this public release.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Set the cover of a private video. YouTube decides thumbnail eligibility.
+    Thumbnail {
+        id: String,
+        /// JPEG or PNG file.
+        image: std::path::PathBuf,
+        /// Check the file and video without uploading.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip confirmation.
+        #[arg(long)]
+        force: bool,
+    },
     /// Edit a video's title, description or both, preserving other snippet settings.
     Edit {
         id: String,

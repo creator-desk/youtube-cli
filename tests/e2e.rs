@@ -2941,3 +2941,96 @@ fn concurrent_edits_keep_both_changes() {
     assert_eq!(snippet["title"], "New title");
     assert_eq!(snippet["description"], "New description");
 }
+
+fn staged_google() -> FakeGoogle {
+    let g = FakeGoogle::new();
+    g.state.borrow_mut().videos[0]["status"] = serde_json::json!({
+        "privacyStatus":"private","uploadStatus":"processed","license":"creativeCommon",
+        "embeddable":false,"publicStatsViewable":true,"selfDeclaredMadeForKids":false
+    });
+    g
+}
+
+#[test]
+fn scheduling_is_idempotent_and_verifies_a_lost_response() {
+    let (ctx, _) = signed_in(&temp_dir());
+    let g = staged_google();
+    let schedule = |at, dry, force| {
+        youtube::commands::release::schedule(&ctx, "vid00000002", at, dry, force, &g)
+    };
+    let at = "2099-02-01T08:00:00-05:00";
+    assert_eq!(
+        schedule("1990-01-01T00:00Z", true, false)
+            .unwrap_err()
+            .exit_code(),
+        2
+    );
+    assert_eq!(schedule(at, false, false).unwrap_err().exit_code(), 6);
+    assert_eq!(g.calls(), 0);
+    let preview = schedule(at, true, false).unwrap();
+    assert_eq!(preview["scheduled_at"], "2099-02-01T13:00:00Z");
+    assert_eq!(preview["verified"], false);
+    assert_eq!(g.count("PUT", "/videos"), 0);
+    g.state.borrow_mut().lose_video_response = true;
+    g.state.borrow_mut().stale_video_reads = 1;
+    assert_eq!(schedule(at, false, true).unwrap()["verified"], true);
+    assert_eq!(
+        schedule("2099-02-01T13:00:00Z", false, true).unwrap()["changed"],
+        false
+    );
+    assert!(schedule("2099-02-02T13:00:00Z", false, true).is_err());
+    assert_eq!(g.count("PUT", "/videos"), 1);
+    let status = &g.state.borrow().videos[0]["status"];
+    assert_eq!(status["license"], "creativeCommon");
+    assert_eq!(status["privacyStatus"], "private");
+    assert_eq!(status["embeddable"], false);
+    assert_eq!(status["publicStatsViewable"], true);
+}
+
+#[test]
+fn release_checks_owner_privacy_processing_and_complete_settings() {
+    let (ctx, _) = signed_in(&temp_dir());
+    for (part, key, value) in [
+        ("snippet", "channelId", "foreign"),
+        ("status", "privacyStatus", "unlisted"),
+        ("status", "uploadStatus", "uploaded"),
+        ("status", "embeddable", "invalid"),
+    ] {
+        let g = staged_google();
+        g.state.borrow_mut().videos[0][part][key] = Value::from(value);
+        assert!(youtube::commands::release::schedule(
+            &ctx,
+            "vid00000002",
+            "2099-01-01T16:00Z",
+            false,
+            true,
+            &g
+        )
+        .is_err());
+        assert_eq!(g.count("PUT", "/videos"), 0);
+    }
+}
+
+#[test]
+fn thumbnail_checks_input_and_sends_one_binary_body() {
+    let dir = temp_dir();
+    let (ctx, _) = signed_in(&dir);
+    let g = staged_google();
+    let path = dir.join("image.jpg");
+    let set = |dry, force| {
+        youtube::commands::release::thumbnail(&ctx, "vid00000002", &path, dry, force, &g)
+    };
+    std::fs::write(&path, b"not a cover").unwrap();
+    assert!(set(true, false).is_err());
+    std::fs::write(&path, [255, 216, 255, 1, 255, 217]).unwrap();
+    assert_eq!(set(false, false).unwrap_err().exit_code(), 6);
+    assert_eq!(g.calls(), 0);
+    assert_eq!(set(true, false).unwrap()["accepted"], false);
+    assert_eq!(g.count("POST", "/thumbnails/set"), 0);
+    let doc = set(false, true).unwrap();
+    assert_eq!(doc["accepted"], true);
+    assert_eq!(doc["sha256"], ledger::sha256_file(&path).unwrap());
+    g.state.borrow_mut().videos[0]["snippet"]["channelId"] = Value::Null;
+    assert!(set(false, true).is_err());
+    assert_eq!(g.count("POST", "/thumbnails/set"), 1);
+}

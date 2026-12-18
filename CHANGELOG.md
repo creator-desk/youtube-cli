@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Inspect owner upload details with `studio check` and channel eligibility with
+  `studio channel`. Rename a video with `posts edit --title`.
+- Preview and apply a cover or public release time to a processed private
+  upload with `posts thumbnail` and `posts schedule`.
+
 - `auth key --help` and the README's `key_not_read` row say what to run and what to answer, without "at the screen".
 - The repository is now `creator-desk/youtube-cli`: `self-update` reads its releases there, and the
   other links to it name it. GitHub redirects the old name.

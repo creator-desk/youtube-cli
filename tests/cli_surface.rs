@@ -322,6 +322,15 @@ fn bad_arguments_stop_before_anything_is_read() {
         vec!["posts", "edit", "vid00000001", "--title", "  ", "--dry-run"],
         vec!["posts", "edit", "vid00000001", "--dry-run"],
         vec![
+            "posts",
+            "schedule",
+            "vid00000001",
+            "--publish-at",
+            "2000-01-01T00:00Z",
+            "--dry-run",
+        ],
+        vec!["posts", "thumbnail", "vid00000001", clip, "--dry-run"],
+        vec![
             "studio",
             "check",
             "vid00000001",

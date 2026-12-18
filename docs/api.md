@@ -208,3 +208,20 @@ holds the file's hash, the title it was given and the video id).
 A PUT to videos with part=snippet replaces the snippet. Preserve title and
 description unless explicitly replaced. Keep category, tags and language settings. Check channel ownership and
 compare writable fields on a fresh read. A failed read does not undo a PUT.
+
+## Staging private videos
+
+Both commands use `channels.list` with `mine=true` and `videos.list` to verify
+the channel, owner, processing and privacy. Each preview costs two reads.
+Before a write they check the video again.
+
+- [videos.update](https://developers.google.com/youtube/data/reference/rest/v3/videos/update)
+  with `part=status` sets `privacyStatus=private` and a future `publishAt`.
+  Preserve `license`, `embeddable` and `publicStatsViewable` explicitly. Omit
+  `selfDeclaredMadeForKids` and `containsSyntheticMedia` so YouTube retains them.
+  Read back the time and visible settings, even after an uncertain result.
+  YouTube may refuse scheduling a previously published video.
+- [thumbnails.set](https://developers.google.com/youtube/data/reference/rest/v3/thumbnails/set)
+  receives the image bytes at the upload endpoint with `uploadType=media`,
+  `videoId` and the JPEG or PNG content type. The response identifies sizes.
+  YouTube re-encodes images, so a digest of the input only identifies what was sent.

@@ -18,6 +18,8 @@ pub const COSTS: &[(&str, &str, &str)] = &[
         "playlistItems.list, videos.list",
         "about 2 units per 50 videos",
     ),
+    ("posts schedule","channels.list, videos.list, videos.update","2 units for a preview or an existing time. Scheduling costs 54 to 56 units including the refresh and 1 to 3 verification reads"),
+    ("posts thumbnail","channels.list, videos.list, thumbnails.set","2 units for a preview. Replacing the thumbnail costs about 53 units including a refresh"),
     ("posts edit","videos.list, channels.list, videos.list, videos.update, videos.list","1 unit for a preview or unchanged metadata. A change costs 54 to 56 units including 50 for the update and 1 to 3 verification reads"),
     ("studio channel", "channels.list", "1 unit"),
     ("studio check", "channels.list, videos.list", "2 units"),
