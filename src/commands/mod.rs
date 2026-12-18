@@ -10,6 +10,7 @@ pub mod config;
 pub mod posts;
 pub mod profiles;
 pub mod quota;
+pub mod studio;
 
 use std::sync::Arc;
 use std::time::Duration;

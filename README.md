@@ -96,8 +96,10 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 | `accounts list` | The channel as a `social/v1` account | `account-list/v1` |
 | `posts create <VIDEO> --caption …` | Upload a video, now or scheduled | `post-create/v1` |
 | `posts list [--limit N] [--since D] [--until D]` | The channel's videos, newest first, with counts | `post-list/v1` |
+| `studio channel` | Check long upload access on the signed-in channel | `studio-channel/v1` |
+| `studio check <ID>` | Review a video, inspect its upload evidence and link to Studio | `studio-check/v1` |
 | `setup-check` | Saved setup steps and the next action | `setup-check/v1` |
-| `posts edit <ID> --description …` | Replace the description | `post-update/v1` |
+| `posts edit <ID> [--title …] [--description …]` | Set a title, description or both | `post-update/v1` |
 | `posts get <ID>` | One video with its counts | `post/v1` |
 | `posts uploads` | The local upload ledger | `upload-list/v1` |
 | `posts recover <STORAGE_NAME>` | Take over an upload ledger no profile has | `upload-ledger-recovered/v1` |
@@ -178,6 +180,37 @@ to make. In order:
     `youtube --profile work posts list`.
 
 A second channel is steps 7 to 9 under another name.
+
+## Review an upload
+
+Use the same profile you used for the upload. Both checks are read-only.
+
+```sh
+youtube --profile work studio channel
+youtube --profile work studio check vid00000002 --json
+youtube --profile work studio check vid00000002 --draft upload.json --open
+```
+
+For a video longer than 15 minutes, look for `can_upload_over_15_minutes`
+to be true. An eligible channel still needs verification. When eligibility is
+unknown, the report omits `can_upload_over_15_minutes`.
+
+The video report separates visibility and scheduled publication from
+processing, errors and warnings. Source dimensions describe the uploaded
+file. The player may still be preparing some resolutions. Unavailable optional
+fields are omitted. Without `--draft`, `upload_evidence` is null. A successful command means the report was retrieved.
+It makes no decision about publication.
+
+Use `--draft` with the original JSON output of `posts create --dry-run`
+to compare its request against this profile's upload ledger. Only a
+matching digest identifies what was submitted for the synthetic media
+disclosure. Changes made after upload are separate. Keep the original
+request key order. Whitespace can change.
+
+Use `--open` to open the video's details in the default browser. Check
+that the browser is on the intended channel. Check **Restrictions**
+under **Content** for copyright claims, confirm the current disclosure
+in the video details, then play the video at the intended quality.
 
 ## Posting
 
@@ -290,9 +323,23 @@ The `social/v1` profile. Every document reads back through
 | `post-create/v1` | `platform`, `id`, `url`, `status` (`scheduled`, `private`, `published`, `processing` or `dry_run`), `dry_run`, `scheduled_at`, `caption`, `video`; YouTube adds `title`, `privacy`, `visibility`, `upload_status`, `resumed`, `verified`, `sha256`, `ownerless_uploads` (not on a dry run: earlier uploads of the file, in ledgers no profile has, that name no channel; each has `storage_name` and, if it finished, `video_id`; normally empty) |
 | `account/v1`, the items of `account-list/v1` | `platform`, `id`, `name`, `handle`, `url`, `followers`, `following`, `posts`; YouTube adds `views` |
 
-`posts edit` prints `post-update/v1` with the video `id`, the requested
-`description`, and the original description in `before` when supplied by
-YouTube. An absent description compares equal to empty text, so clearing it sends no update. The boolean `changed` compares the two even on a preview.
+`studio-channel/v1` reports the channel ID, title, long upload status and
+Studio URL. It includes eligibility and a verification link when known and applicable.
+`studio-check/v1` reports ownership, visibility, upload and processing status,
+source dimensions, audio channels, file size, Studio and watch links and manual
+checks. Optional fields are omitted when unknown. Processing progress uses
+`parts_total`, `parts_processed` and `time_left_ms` when available.
+Without `--draft`, `upload_evidence` is null. Otherwise its `metadata_digest`
+is `matched`, `mismatch`, `ledger_incomplete` or `unavailable`. Only a match
+includes `synthetic_media_submitted`. That flag describes the upload request.
+Check the current setting and any copyright claims in Studio.
+
+`posts edit` prints `post-update/v1` with the video `id` and resulting
+`description`, including the preserved text on a title-only edit. A title
+edit includes `title` and `previous_title`. A description edit includes
+`before` when YouTube supplied a description. Missing descriptions compare
+equal to empty text. If any requested field differs, `changed` is true,
+including on a preview.
 A preview has `dry_run` true and `verified` false. A successful edit or an
 unchanged value has `dry_run` false and `verified` true.
 
@@ -385,10 +432,22 @@ does not prove current access. Both next fields are null when the client ID,
 saved channel and recorded scopes are present. The check reads neither the
 vault nor Google. Use `youtube --profile <NAME> auth status --check` for a live check.
 
-Preview a replacement description with
-`youtube --profile <NAME> posts edit <ID> --description "New text" --dry-run`.
-Preview needs a sign-in and reads the video to check ownership. If the
-description differs, omit `--dry-run` to confirm, apply and verify the change.
-An unchanged description needs only the initial read. A noninteractive edit
-requires `--force` or `--dry-run` even when the description matches. Use
-`--force` to skip confirmation. After confirmation a fresh read checks for a concurrent description change. If one occurred, the CLI exits 2 before writing. Preview again before retrying.
+## Edit a video
+
+Preview a rename or update both fields together.
+
+```sh
+youtube --profile work posts edit vid00000002 --title "Evening by the lake" --dry-run
+youtube --profile work posts edit vid00000002 --title "Evening" --description "Dusk on the water" --dry-run
+```
+
+Omit an option to keep that field. Use `--description ""` to clear the
+description. Titles are trimmed before comparison, preview and update.
+Use 1–100 characters with no angle brackets. A preview checks ownership.
+Omit `--dry-run` to confirm and apply a change. Noninteractive edits require
+`--force` or `--dry-run` even when the values match. After confirmation the
+CLI refreshes untouched fields. A concurrent change to a requested field
+stops the edit with exit 2. Preview again before retrying. The CLI locks
+each channel and video pair locally from the final read through verification.
+Studio, other computers and older CLI versions can still change the video
+between the last read and the update. Avoid simultaneous external edits.

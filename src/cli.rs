@@ -36,6 +36,23 @@ pub struct Cli {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum StudioCmd {
+    /// Check long upload access on the signed-in channel (studio-channel/v1, 1 unit).
+    Channel,
+    /// Inspect processing, visibility, audience and source media (studio-check/v1, 2 units).
+    /// Copyright claims and playback still require Studio review.
+    Check {
+        id: String,
+        /// Compare the request in a saved upload dry run with the local upload ledger.
+        #[arg(long, value_name = "FILE")]
+        draft: Option<PathBuf>,
+        /// Also open the verified video's details in the default browser.
+        #[arg(long)]
+        open: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum Command {
     /// Check saved setup steps and show the next action without contacting the provider.
     SetupCheck,
@@ -51,6 +68,9 @@ pub enum Command {
     /// keywords and counts (channel/v1), 1 unit; `channel set` changes the
     /// description and keywords.
     Channel(ChannelArgs),
+    /// Check channel eligibility and review an upload with YouTube Studio links.
+    #[command(subcommand)]
+    Studio(StudioCmd),
     /// The signed-in channel as social/v1's account list (account-list/v1).
     /// 1 unit.
     #[command(subcommand)]
@@ -158,14 +178,17 @@ pub struct SetClientArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PostsCmd {
-    /// Replace a video's description, preserving other snippet settings.
+    /// Edit a video's title, description or both, preserving other snippet settings.
     Edit {
         id: String,
+        /// Replacement title, up to 100 characters without angle brackets.
+        #[arg(long, required_unless_present = "description")]
+        title: Option<String>,
         /// Replacement description, up to 5,000 UTF-8 bytes without angle brackets.
         /// Pass an empty string to clear the description.
         #[arg(long, alias = "caption")]
-        description: String,
-        /// Read and preview the replacement without updating the video.
+        description: Option<String>,
+        /// Read and preview the changes without updating the video.
         #[arg(long)]
         dry_run: bool,
         /// Skip confirmation. Required for noninteractive updates.

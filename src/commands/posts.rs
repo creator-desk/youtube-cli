@@ -27,11 +27,20 @@ pub fn run(ctx: &Ctx, cmd: &PostsCmd) -> Result<(), CliError> {
     match cmd {
         PostsCmd::Edit {
             id,
+            title,
             description,
             dry_run,
             force,
         } => {
-            let doc = edit(ctx, id, description, *dry_run, *force, &transport()?)?;
+            let doc = edit_fields(
+                ctx,
+                id,
+                title.as_deref(),
+                description.as_deref(),
+                *dry_run,
+                *force,
+                &transport()?,
+            )?;
             output::emit(ctx.json(), "post-update", doc, |v| {
                 output::kv(&edit_display(v), 0)
             });
@@ -1022,7 +1031,7 @@ fn replacement(video: &Value, channel: &str, description: &str) -> Result<Value,
 
 fn edit_display(doc: &Value) -> Value {
     let mut shown = doc.clone();
-    for key in ["before", "description"] {
+    for key in ["before", "description", "title", "previous_title"] {
         if let Some(text) = doc[key].as_str() {
             shown[key] = Value::String(format!("{text:?}"));
         }
@@ -1040,13 +1049,20 @@ fn terminal_preview_keeps_controls_out_of_both_descriptions() {
     }
 }
 
-fn edit_prompt(id: &str, channel: &str, description: &str) -> String {
-    format!("Replace the description of video {id} on channel {channel} with {description:?}")
+fn edit_prompt(id: &str, channel: &str, title: Option<&str>, description: Option<&str>) -> String {
+    let mut prompt = format!("Edit video {id} on channel {channel}");
+    if let Some(t) = title {
+        prompt.push_str(&format!(" with title {t:?}"));
+    }
+    if let Some(d) = description {
+        prompt.push_str(&format!(" with description {d:?}"));
+    }
+    prompt
 }
 
 #[test]
 fn preview_escapes_control_characters() {
-    let prompt = edit_prompt("video", "channel", "First\nSecond\u{1b}");
+    let prompt = edit_prompt("video", "channel", None, Some("First\nSecond\u{1b}"));
     assert!(prompt.contains(r"First\nSecond\u{1b}"));
 }
 
@@ -1062,8 +1078,64 @@ pub fn edit<T: Transport>(
     force: bool,
     t: &T,
 ) -> Result<Value, CliError> {
+    edit_fields(ctx, id, None, Some(description), dry_run, force, t)
+}
+
+// Share the lock across profiles and config overrides, independently of
+// the token lock a request may need while the edit is in progress.
+pub(super) fn video_lock(
+    ctx: &Ctx,
+    channel: &str,
+    id: &str,
+) -> Result<pk_cli_core::lock_file::Held, CliError> {
+    let key = ledger::sha256_text(&format!("{channel}/{id}"));
+    edit_lock(ctx, &format!("video-{key}.lock"), "video")
+}
+
+pub(super) fn edit_lock(
+    ctx: &Ctx,
+    file: &str,
+    what: &str,
+) -> Result<pk_cli_core::lock_file::Held, CliError> {
+    use pk_cli_core::lock_file::{acquire, Refused};
+    use std::time::Duration;
+    let path = ctx.lock.path().with_file_name(file);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| CliError::Other(format!("Cannot prepare the {what} edit lock: {e}")))?;
+    }
+    acquire(
+        &path,
+        Duration::from_secs(75),
+        Duration::from_millis(100),
+        || {},
+    )
+    .map_err(|reason| match reason {
+        Refused::Held => CliError::Upstream(format!(
+            "Another {what} edit is still running. Retry after it finishes"
+        )),
+        Refused::Broken { step, error } => {
+            CliError::Other(format!("Error {step} the {what} edit lock: {error}"))
+        }
+    })
+}
+
+pub fn edit_fields<T: Transport>(
+    ctx: &Ctx,
+    id: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+    dry_run: bool,
+    force: bool,
+    t: &T,
+) -> Result<Value, CliError> {
     check_id("video", id)?;
-    if description.len() > 5000 || description.contains(['<', '>']) {
+    if title.is_none() && description.is_none() {
+        return Err(CliError::Usage("Give --title or --description".into()));
+    }
+    let title = title.map(|t| upload::title(Some(t), "")).transpose()?;
+    let title = title.as_deref();
+    if description.is_some_and(|d| d.len() > 5000 || d.contains(['<', '>'])) {
         return Err(CliError::Usage(
             "Use at most 5000 bytes without angle brackets".into(),
         ));
@@ -1072,31 +1144,42 @@ pub fn edit<T: Transport>(
     confirm::require_confirmable(
         force || dry_run,
         ctx.common.interactive(),
-        "Change the video description",
+        "Edit the video metadata",
     )?;
     let session = ctx.session(t)?;
     let read = || {
         youtube::videos(&session, &[id.to_owned()])?
             .pop()
+            .filter(|v| v["id"] == id)
             .ok_or_else(|| CliError::NotFound(format!("Missing video {id}")))
     };
     let video = read()?;
-    replacement(&video, &channel.id, description)?;
+    let current_snippet = |v: &Value| replacement(v, &channel.id, saved_description(v));
+    let original = current_snippet(&video)?;
     let before = &video["snippet"]["description"];
-    let changed = saved_description(&video) != description;
+    let old_title = &video["snippet"]["title"];
+    let changed = description.is_some_and(|d| saved_description(&video) != d)
+        || title.is_some_and(|t| old_title != t);
+    let mut final_description = saved_description(&video).to_owned();
     if changed && !dry_run {
-        confirm::confirm(force, &edit_prompt(id, &channel.id, description))?;
+        confirm::confirm(force, &edit_prompt(id, &channel.id, title, description))?;
         ctx.check_channel(
             &youtube::channel_info(&youtube::my_channel_item(&session)?)?.id,
             &channel.id,
         )?;
-        // Confirmation can take time. Keep the latest metadata and refuse a competing edit.
-        let current = read()?;
-        let body = replacement(&current, &channel.id, description)?;
-        if saved_description(&current) != saved_description(&video) {
-            return Err(CliError::Usage(
-                "The description changed. Preview it again before editing".into(),
-            ));
+        let _lock = video_lock(ctx, &channel.id, id)?;
+        // Refresh untouched fields after confirmation. Refuse to overwrite a
+        // competing change to either field the caller actually supplied.
+        let mut body = current_snippet(&read()?)?;
+        for (key, value) in [("title", title), ("description", description)] {
+            if let Some(text) = value {
+                if body["snippet"][key] != original["snippet"][key] {
+                    return Err(CliError::Usage(format!(
+                        "The {key} changed. Preview it again before editing"
+                    )));
+                }
+                body["snippet"][key] = json!(text);
+            }
         }
         if let Err(e) = session.write("PUT", "videos", &[("part", "snippet".into())], &body) {
             if !super::channel::may_have_landed(&e) {
@@ -1109,11 +1192,8 @@ pub fn edit<T: Transport>(
                 (ctx.sleep)(std::time::Duration::from_secs(wait));
             }
             match read() {
-                Ok(after)
-                    if saved_description(&after) == description
-                        && replacement(&after, &channel.id, description).as_ref().ok()
-                            == Some(&body) =>
-                {
+                Ok(after) if current_snippet(&after).as_ref().ok() == Some(&body) => {
+                    final_description = saved_description(&after).to_owned();
                     verified = true;
                     break;
                 }
@@ -1128,9 +1208,16 @@ pub fn edit<T: Transport>(
             )));
         }
     }
-    let mut result = json!({"id":id,"description":description,"dry_run":dry_run,"changed":changed,"verified":!dry_run});
-    if let Some(old) = before.as_str() {
-        result["before"] = old.into();
+    let mut result = json!({"id":id,"description":final_description,"dry_run":dry_run,"changed":changed,"verified":!dry_run});
+    if let Some(d) = description {
+        result["description"] = json!(d);
+        if let Some(old) = before.as_str() {
+            result["before"] = old.into();
+        }
+    }
+    if let Some(t) = title {
+        result["title"] = json!(t);
+        result["previous_title"] = old_title.clone();
     }
     Ok(result)
 }
