@@ -111,6 +111,9 @@ fn every_help_page_renders() {
         vec!["posts", "list"],
         vec!["posts", "get"],
         vec!["setup-check"],
+        vec!["studio"],
+        vec!["studio", "channel"],
+        vec!["studio", "check"],
         vec!["posts", "edit"],
         vec!["posts", "uploads"],
         vec!["posts", "forget"],
@@ -162,6 +165,8 @@ fn quota_needs_nothing_and_names_the_daily_limits() {
 fn signed_out_reads_are_exit_3_with_the_sign_in_as_remedy() {
     for args in [
         vec!["posts", "list", "--json"],
+        vec!["studio", "channel", "--json"],
+        vec!["studio", "check", "vid00000001", "--json"],
         vec!["posts", "get", "vid00000001", "--json"],
         vec!["comments", "unanswered", "--json"],
         vec!["comments", "list", "vid00000001", "--json"],
@@ -303,6 +308,15 @@ fn bad_arguments_stop_before_anything_is_read() {
         ],
         vec!["posts", "list", "--since", "2026-13-01"],
         vec!["posts", "list", "--limit", "0"],
+        vec!["studio", "check", "../../path"],
+        vec!["studio", "check", "too-short"],
+        vec![
+            "studio",
+            "check",
+            "vid00000001",
+            "--draft",
+            "missing-file.json",
+        ],
         vec!["posts", "get", "../../channels"],
         vec!["posts", "forget", "abc"],
         vec!["comments", "reply", "Ugtestthread0001", "hello"],
@@ -513,6 +527,8 @@ fn a_write_signed_out_stops_before_the_prompt() {
 /// Every command that touches the channel or its sign-in.
 const ACCOUNT_COMMANDS: &[&[&str]] = &[
     &["setup-check"],
+    &["studio", "channel"],
+    &["studio", "check", "vid00000001"],
     &[
         "posts",
         "edit",

@@ -67,9 +67,16 @@ pub fn my_channel<T: Transport>(s: &Session<'_, T>) -> Result<ChannelInfo, CliEr
 
 /// The `channels.list mine=true` item, as YouTube sends it.
 pub fn my_channel_item<T: Transport>(s: &Session<'_, T>) -> Result<Value, CliError> {
+    channel_parts(s, CHANNEL_PARTS)
+}
+
+pub(crate) fn channel_parts<T: Transport>(
+    s: &Session<'_, T>,
+    parts: &str,
+) -> Result<Value, CliError> {
     let v = s.get(
         "channels",
-        &[("part", CHANNEL_PARTS.into()), ("mine", "true".into())],
+        &[("part", parts.into()), ("mine", "true".into())],
     )?;
     v["items"]
         .as_array()

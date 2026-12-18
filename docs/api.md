@@ -52,12 +52,31 @@ Bearer`, except the upload.
 | `channel set` | `GET channels?…&mine=true`, `PUT channels?part=brandingSettings` with `{"id","brandingSettings":{"channel":{…}}}` (not retried), then `GET channels?…&mine=true` until it reads as sent (at most 3 reads, 2 and 4 seconds apart), also after a 5xx or a lost connection on the PUT |
 | `posts list` | `GET playlistItems?part=snippet,contentDetails&playlistId=<uploads>&maxResults=50`, then `GET videos?part=snippet,status,statistics,contentDetails,fileDetails&id=<up to 50>` |
 | `posts edit` | Read the video by ID. For a confirmed change check the signed-in channel with `GET channels?…&mine=true`, refresh the video metadata, send one `PUT videos?part=snippet` and verify with up to three video reads. A lost connection or upstream error without a provider reason also triggers verification. Waits are 2 and 4 seconds. If uncertain, inspect with `youtube --profile <NAME> posts get <ID> --json` before retrying. |
+| `studio channel` | `GET channels?part=id,snippet,status&mine=true` |
+| `studio check` | Verify the profile via `channels.list`, then `GET videos?part=snippet,status,processingDetails,suggestions,fileDetails,contentDetails&id=<id>` |
 | `posts get` | `GET videos?…&id=<id>` |
 | `posts create` | `GET channels?…&mine=true` (the sign-in must be the profile's channel; not on a dry run), `POST /upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,paidProductPlacementDetails&notifySubscribers=…`, then `PUT <session>` pieces, then `GET videos?id=` |
 | `comments list` | `GET commentThreads?part=snippet,replies&videoId=<id>&maxResults=100&textFormat=plainText&order=time`, and `GET comments?part=snippet&parentId=<thread>` for a thread with more replies than were sent |
 | `comments unanswered` | `GET commentThreads?…&allThreadsRelatedToChannelId=<channel>`, the same with `moderationStatus=heldForReview`, `comments?parentId=` as above, `videos?id=` for titles |
 | `comments reply` | `GET channels?…&mine=true` (the sign-in must be the profile's channel; not on a dry run), `GET comments?id=<comment>`, `GET commentThreads?id=<thread>`, `GET comments?parentId=<thread>` (always: see Comments), `POST comments?part=snippet` with `{"snippet":{"parentId","textOriginal"}}`, `GET comments?id=<reply>` |
 | `categories` | `GET videoCategories?part=snippet&regionCode=<CC>&hl=<lang>` |
+
+## Studio checks
+
+- [Long upload status](https://developers.google.com/youtube/data/reference/rest/v3/channels#status.longUploadsStatus)
+  distinguishes an allowed upload from one that requires account verification.
+- [Video fields](https://developers.google.com/youtube/data/reference/rest/v3/videos)
+  include processing details and source streams for the owner. Processing
+  success, `licensedContent` and region restrictions cannot establish the
+  absence of Content ID claims.
+- YouTube accepts `status.containsSyntheticMedia` on a write and omits it
+  on a later list call. With a dry run, `studio check` hashes only the
+  serialized `request` using the same method as the uploader. This covers
+  neither the file nor subscriber notifications. The local record must
+  match the profile, channel and video ID. A missing, incomplete or
+  mismatched record leaves `synthetic_media_submitted` null.
+- Studio and player links are for the owner. Browser sessions are independent
+  of the CLI's sign-in.
 
 ## Uploads
 

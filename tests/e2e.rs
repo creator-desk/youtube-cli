@@ -2710,3 +2710,119 @@ fn edit_preview_omits_an_absent_description() {
     assert_eq!(cleared["before"], "New");
     assert_eq!(g.count("PUT", "/videos"), 2);
 }
+
+#[test]
+fn studio_checks_channel_and_owner_before_reporting() {
+    use serde_json::json;
+    use youtube::commands::studio::{channel_doc, check_doc};
+    let (ctx, _) = signed_in(&temp_dir());
+    let g = FakeGoogle::new();
+    for (value, want) in [
+        ("allowed", json!(true)),
+        ("eligible", json!(false)),
+        ("disallowed", json!(false)),
+        ("longUploadsUnspecified", Value::Null),
+    ] {
+        g.state.borrow_mut().channel["status"]["longUploadsStatus"] = json!(value);
+        let report = channel_doc(&ctx, &g).unwrap();
+        assert_eq!(report["can_upload_over_15_minutes"], want);
+        assert_eq!(report["verification_url"].is_string(), value == "eligible");
+    }
+    let id = "vid00000002";
+    {
+        let mut st = g.state.borrow_mut();
+        let v = &mut st.videos[0];
+        v["fileDetails"] = json!({"fileSize":"4567","videoStreams":[{"widthPixels":1920,"heightPixels":1080}],"audioStreams":[{"channelCount":2}]});
+        v["processingDetails"] = json!({"processingStatus":"processing"});
+        v["status"]["privacyStatus"] = json!("private");
+        v["status"]["publishAt"] = json!("2099-01-01T00:00:00Z");
+        v["suggestions"] = json!({"processingWarnings":["audioCodec"]});
+    }
+    let report = check_doc(&ctx, id, None, &g).unwrap();
+    assert_eq!(report["visibility"], "private");
+    assert_eq!(report["scheduled_at"], "2099-01-01T00:00:00Z");
+    assert_eq!(report["processing_status"], "processing");
+    assert_eq!(report["source"]["height"], 1080);
+    assert_eq!(report["source"]["audio_channels"], 2);
+    assert_eq!(report["source"]["bytes"], 4567);
+    assert_eq!(report["processing_warnings"][0], "audioCodec");
+    assert!(report["upload_evidence"].is_null());
+    assert_eq!(report["manual_checks"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        report["studio_url"],
+        "https://studio.youtube.com/video/vid00000002/edit"
+    );
+    assert_eq!(
+        check_doc(&ctx, "vid00000000", None, &g)
+            .unwrap_err()
+            .exit_code(),
+        4
+    );
+    for value in [Value::Null, json!("other")] {
+        g.state.borrow_mut().videos[0]["snippet"]["channelId"] = value;
+        assert_eq!(check_doc(&ctx, id, None, &g).unwrap_err().exit_code(), 4);
+    }
+    g.state.borrow_mut().channel["id"] = json!("other");
+    assert_eq!(channel_doc(&ctx, &g).unwrap_err().exit_code(), 3);
+    assert_eq!(check_doc(&ctx, id, None, &g).unwrap_err().exit_code(), 3);
+    assert!(g
+        .state
+        .borrow()
+        .requests
+        .iter()
+        .all(|(m, _, _, _)| m == "GET"));
+}
+
+#[test]
+fn studio_only_reports_a_submission_with_matching_upload_metadata() {
+    use youtube::commands::studio::check_doc;
+    let dir = temp_dir();
+    let (ctx, _) = signed_in(&dir);
+    let g = FakeGoogle::new();
+    let path = dir.join("draft.json");
+    let mut args = create_args(&video_file(&dir, "clip.mp4", 1234));
+    args.dry_run = true;
+    args.synthetic_media = true;
+    let mut draft = posts::create_doc(&ctx, &args, &g).unwrap();
+    std::fs::write(&path, "{}").unwrap();
+    assert_eq!(
+        check_doc(&ctx, "vid00000002", Some(&path), &g)
+            .unwrap_err()
+            .exit_code(),
+        2
+    );
+    assert_eq!(g.calls(), 0);
+    std::fs::write(&path, draft.to_string()).unwrap();
+    args.dry_run = false;
+    let video = posts::create_doc(&ctx, &args, &g).unwrap();
+    let id = video["id"].as_str().unwrap();
+    let proof = |id| check_doc(&ctx, id, Some(&path), &g).unwrap()["upload_evidence"].clone();
+    assert_eq!(proof(id)["metadata_digest"], "matched");
+    assert_eq!(proof(id)["synthetic_media_submitted"], true);
+    assert_eq!(proof("vid00000002")["metadata_digest"], "unavailable");
+    draft["request"]["status"]["containsSyntheticMedia"] = Value::Bool(false);
+    std::fs::write(&path, draft.to_string()).unwrap();
+    assert_eq!(proof(id)["metadata_digest"], "mismatch");
+    assert!(proof(id)["synthetic_media_submitted"].is_null());
+}
+
+#[test]
+fn studio_opens_only_an_owned_video_on_request() {
+    use youtube::{cli::StudioCmd, commands::studio};
+    let (mut ctx, _) = signed_in(&temp_dir());
+    let g = FakeGoogle::new();
+    let cmd = |open| StudioCmd::Check {
+        id: "vid00000002".into(),
+        draft: None,
+        open,
+    };
+    ctx.open = Box::new(|_| panic!("unexpected browser request"));
+    studio::run(&ctx, &cmd(false), &g).unwrap();
+    g.state.borrow_mut().videos[0]["snippet"]["channelId"] = Value::Null;
+    assert!(studio::run(&ctx, &cmd(true), &g).is_err());
+    g.state.borrow_mut().videos[0]["snippet"]["channelId"] = Value::String(CHANNEL.into());
+    ctx.open = Box::new(|url| url == "https://studio.youtube.com/video/vid00000002/edit");
+    studio::run(&ctx, &cmd(true), &g).unwrap();
+    ctx.open = Box::new(|_| false);
+    assert!(studio::run(&ctx, &cmd(true), &g).is_err());
+}

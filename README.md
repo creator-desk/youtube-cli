@@ -96,6 +96,8 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 | `accounts list` | The channel as a `social/v1` account | `account-list/v1` |
 | `posts create <VIDEO> --caption …` | Upload a video, now or scheduled | `post-create/v1` |
 | `posts list [--limit N] [--since D] [--until D]` | The channel's videos, newest first, with counts | `post-list/v1` |
+| `studio channel` | Check long upload access on the signed-in channel | `studio-channel/v1` |
+| `studio check <ID>` | Review a video, inspect its upload evidence and link to Studio | `studio-check/v1` |
 | `setup-check` | Saved setup steps and the next action | `setup-check/v1` |
 | `posts edit <ID> --description …` | Replace the description | `post-update/v1` |
 | `posts get <ID>` | One video with its counts | `post/v1` |
@@ -178,6 +180,37 @@ to make. In order:
     `youtube --profile work posts list`.
 
 A second channel is steps 7 to 9 under another name.
+
+## Review an upload
+
+Use the same profile you used for the upload. Both checks are read-only.
+
+```sh
+youtube --profile work studio channel
+youtube --profile work studio check vid00000002 --json
+youtube --profile work studio check vid00000002 --draft upload.json --open
+```
+
+For a video longer than 15 minutes, look for `can_upload_over_15_minutes`
+to be true. An eligible channel still needs verification. An unknown
+status produces null.
+
+The video report separates visibility and scheduled publication from
+processing, errors and warnings. Source dimensions describe the uploaded
+file. The player may still be preparing some resolutions. Missing values
+appear as null. A successful command means the report was retrieved.
+It makes no decision about publication.
+
+Use `--draft` with the original JSON output of `posts create --dry-run`
+to compare its request against this profile's upload ledger. Only a
+matching digest identifies what was submitted for the synthetic media
+disclosure. Changes made after upload are separate. Keep the original
+request key order. Whitespace can change.
+
+Use `--open` to open the video's details in the default browser. Check
+that the browser is on the intended channel. Check **Restrictions**
+under **Content** for copyright claims, confirm the current disclosure
+in the video details, then play the video at the intended quality.
 
 ## Posting
 
