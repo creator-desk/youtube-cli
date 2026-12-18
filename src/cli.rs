@@ -178,14 +178,17 @@ pub struct SetClientArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PostsCmd {
-    /// Replace a video's description, preserving other snippet settings.
+    /// Edit a video's title, description or both, preserving other snippet settings.
     Edit {
         id: String,
+        /// Replacement title, up to 100 characters without angle brackets.
+        #[arg(long, required_unless_present = "description")]
+        title: Option<String>,
         /// Replacement description, up to 5,000 UTF-8 bytes without angle brackets.
         /// Pass an empty string to clear the description.
         #[arg(long, alias = "caption")]
-        description: String,
-        /// Read and preview the replacement without updating the video.
+        description: Option<String>,
+        /// Read and preview the changes without updating the video.
         #[arg(long)]
         dry_run: bool,
         /// Skip confirmation. Required for noninteractive updates.

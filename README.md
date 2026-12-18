@@ -99,7 +99,7 @@ channel, so there it only warns and lists it in `ownerless_uploads`. To give the
 | `studio channel` | Check long upload access on the signed-in channel | `studio-channel/v1` |
 | `studio check <ID>` | Review a video, inspect its upload evidence and link to Studio | `studio-check/v1` |
 | `setup-check` | Saved setup steps and the next action | `setup-check/v1` |
-| `posts edit <ID> --description …` | Replace the description | `post-update/v1` |
+| `posts edit <ID> [--title …] [--description …]` | Set a title, description or both | `post-update/v1` |
 | `posts get <ID>` | One video with its counts | `post/v1` |
 | `posts uploads` | The local upload ledger | `upload-list/v1` |
 | `posts recover <STORAGE_NAME>` | Take over an upload ledger no profile has | `upload-ledger-recovered/v1` |
@@ -324,8 +324,9 @@ The `social/v1` profile. Every document reads back through
 | `account/v1`, the items of `account-list/v1` | `platform`, `id`, `name`, `handle`, `url`, `followers`, `following`, `posts`; YouTube adds `views` |
 
 `posts edit` prints `post-update/v1` with the video `id`, the requested
-`description`, and the original description in `before` when supplied by
-YouTube. An absent description compares equal to empty text, so clearing it sends no update. The boolean `changed` compares the two even on a preview.
+`title` and/or `description`, the previous title in `previous_title` for a
+title edit, and the original description in `before` for a description edit
+when supplied by YouTube. An absent description compares equal to empty text, so clearing it sends no update. The boolean `changed` compares the two even on a preview.
 A preview has `dry_run` true and `verified` false. A successful edit or an
 unchanged value has `dry_run` false and `verified` true.
 
@@ -418,10 +419,18 @@ does not prove current access. Both next fields are null when the client ID,
 saved channel and recorded scopes are present. The check reads neither the
 vault nor Google. Use `youtube --profile <NAME> auth status --check` for a live check.
 
-Preview a replacement description with
-`youtube --profile <NAME> posts edit <ID> --description "New text" --dry-run`.
-Preview needs a sign-in and reads the video to check ownership. If the
-description differs, omit `--dry-run` to confirm, apply and verify the change.
-An unchanged description needs only the initial read. A noninteractive edit
-requires `--force` or `--dry-run` even when the description matches. Use
-`--force` to skip confirmation. After confirmation a fresh read checks for a concurrent description change. If one occurred, the CLI exits 2 before writing. Preview again before retrying.
+## Edit a video
+
+Preview a rename or update both fields together.
+
+```sh
+youtube --profile work posts edit vid00000002 --title "Evening by the lake" --dry-run
+youtube --profile work posts edit vid00000002 --title "Evening" --description "Dusk on the water" --dry-run
+```
+
+Omit an option to keep that field. Use `--description ""` to clear the
+description. An empty title is invalid. A preview checks ownership.
+Omit `--dry-run` to confirm and apply a change. Noninteractive edits require
+`--force` or `--dry-run` even when the values match. After confirmation the
+CLI refreshes untouched fields. A concurrent change to a requested field
+stops the edit with exit 2. Preview again before retrying.

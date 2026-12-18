@@ -166,6 +166,15 @@ fn signed_out_reads_are_exit_3_with_the_sign_in_as_remedy() {
     for args in [
         vec!["posts", "list", "--json"],
         vec!["studio", "channel", "--json"],
+        vec![
+            "posts",
+            "edit",
+            "vid00000001",
+            "--title",
+            "A title",
+            "--dry-run",
+            "--json",
+        ],
         vec!["studio", "check", "vid00000001", "--json"],
         vec!["posts", "get", "vid00000001", "--json"],
         vec!["comments", "unanswered", "--json"],
@@ -310,6 +319,8 @@ fn bad_arguments_stop_before_anything_is_read() {
         vec!["posts", "list", "--limit", "0"],
         vec!["studio", "check", "../../path"],
         vec!["studio", "check", "too-short"],
+        vec!["posts", "edit", "vid00000001", "--title", "  ", "--dry-run"],
+        vec!["posts", "edit", "vid00000001", "--dry-run"],
         vec![
             "studio",
             "check",

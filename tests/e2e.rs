@@ -2826,3 +2826,48 @@ fn studio_opens_only_an_owned_video_on_request() {
     ctx.open = Box::new(|_| false);
     assert!(studio::run(&ctx, &cmd(true), &g).is_err());
 }
+
+#[test]
+fn title_edits_preserve_other_fields_and_refuse_competing_edits() {
+    let (ctx, _) = signed_in(&temp_dir());
+    let g = FakeGoogle::new();
+    let edit = |title, desc, dry, force| {
+        posts::edit_fields(&ctx, "vid00000002", title, desc, dry, force, &g)
+    };
+    let too_long = "t".repeat(101);
+    for title in [None, Some(" "), Some("<bad>"), Some(too_long.as_str())] {
+        assert_eq!(edit(title, None, true, false).unwrap_err().exit_code(), 2);
+    }
+    let title = Some("New title");
+    assert_eq!(edit(title, None, false, false).unwrap_err().exit_code(), 6);
+    assert_eq!(g.calls(), 0);
+    let preview = edit(title, None, true, false).unwrap();
+    assert_eq!(preview["previous_title"], "Test short two");
+    assert_eq!(preview["title"], "New title");
+    assert!(preview.get("description").is_none());
+    assert_eq!(g.count("PUT", "/videos"), 0);
+    g.state.borrow_mut().competing_description = true;
+    let changed = edit(title, None, false, true).unwrap();
+    assert_eq!(changed["verified"], true);
+    let saved = g.state.borrow().videos[0].clone();
+    assert_eq!(saved["snippet"]["description"], "Changed elsewhere");
+    assert_eq!(saved["snippet"]["title"], "New title");
+    assert_eq!(saved["snippet"]["tags"][0], "pixoo");
+    assert_eq!(edit(title, None, false, true).unwrap()["changed"], false);
+    assert_eq!(g.count("PUT", "/videos"), 1);
+    g.state.borrow_mut().competing_description = false;
+    g.state.borrow_mut().competing_title = true;
+    assert_eq!(
+        edit(Some("Another"), Some("Both"), false, true)
+            .unwrap_err()
+            .exit_code(),
+        2
+    );
+    assert_eq!(g.count("PUT", "/videos"), 1);
+    g.state.borrow_mut().competing_title = false;
+    let both = edit(Some("Another"), Some("Both"), false, true).unwrap();
+    assert_eq!(both["title"], "Another");
+    assert_eq!(both["description"], "Both");
+    assert_eq!(both["verified"], true);
+    assert_eq!(g.count("PUT", "/videos"), 2);
+}

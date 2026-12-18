@@ -62,6 +62,7 @@ pub struct State {
     pub stale_video_reads: usize,
     pub previous_video: Option<Value>,
     pub lose_video_response: bool,
+    pub competing_title: bool,
     pub competing_description: bool,
     pub competing_tags: bool,
     pub comments: Vec<Value>,
@@ -289,6 +290,9 @@ impl FakeGoogle {
             ("GET", "channels") => {
                 if st.competing_tags {
                     st.videos[0]["snippet"]["tags"] = json!(["newer"]);
+                }
+                if st.competing_title {
+                    st.videos[0]["snippet"]["title"] = json!("Title edited elsewhere");
                 }
                 if st.competing_description {
                     st.videos[0]["snippet"]["description"] = json!("Changed elsewhere");
