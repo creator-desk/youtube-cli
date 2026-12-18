@@ -225,3 +225,17 @@ Before a write they check the video again.
   receives the image bytes at the upload endpoint with `uploadType=media`,
   `videoId` and the JPEG or PNG content type. The response identifies sizes.
   YouTube re-encodes images, so a digest of the input only identifies what was sent.
+
+## Private playlists
+
+Read [playlists.list](https://developers.google.com/youtube/data/reference/rest/v3/playlists/list)
+with `mine=true`. Follow every page, including empty intermediate pages, for
+playlists and [playlistItems.list](https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/list).
+Check the selected channel with `channels.list` and video ownership with `videos.list`.
+For [playlists.insert](https://developers.google.com/youtube/data/reference/rest/v3/playlists/insert)
+send the title and description and explicit private status. For
+[playlistItems.insert](https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/insert)
+send a snippet with the playlist ID and a video resource ID. Use 50 units
+per insert plus one per read. A per-channel lock serializes local changes.
+Recheck immediately before insertion and verify by reading back the match.
+An uncertain response starts verification without a second insert.

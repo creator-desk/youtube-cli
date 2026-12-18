@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- List owned playlists, create a private playlist and add videos with `playlists`.
+
 - Inspect owner upload details with `studio check` and channel eligibility with
   `studio channel`. Rename a video with `posts edit --title`.
 - Preview and apply a cover or public release time to a processed private

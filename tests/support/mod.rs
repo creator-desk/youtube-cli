@@ -59,6 +59,10 @@ pub struct State {
     pub pieces: Vec<u64>,
     pub opened: usize,
     pub videos: Vec<Value>,
+    pub collections: Vec<Value>,
+    pub membership: Vec<Value>,
+    pub lose_insert: bool,
+    pub hidden_collection_reads: usize,
     pub stale_video_reads: usize,
     pub previous_video: Option<Value>,
     pub lose_video_response: bool,
@@ -355,6 +359,44 @@ impl FakeGoogle {
                     return Ok(json_resp(status, json!({"error": {"code": status}})));
                 }
                 Ok(json_resp(200, ch))
+            }
+            ("GET", "playlists") => {
+                assert_eq!(query["mine"], "true");
+                if !query.contains_key("pageToken") {
+                    return Ok(json_resp(200, json!({"items":[],"nextPageToken":"later"})));
+                }
+                assert_eq!(query["pageToken"], "later");
+                if !st.collections.is_empty() && st.hidden_collection_reads > 0 {
+                    st.hidden_collection_reads -= 1;
+                    return Ok(json_resp(200, json!({"items":[]})));
+                }
+                Ok(json_resp(200, json!({"items":st.collections})))
+            }
+            ("GET", "playlistItems") if query["playlistId"] == "PLtest" => {
+                if !query.contains_key("pageToken") {
+                    return Ok(json_resp(200, json!({"items":[],"nextPageToken":"later"})));
+                }
+                Ok(json_resp(200, json!({"items":st.membership})))
+            }
+            ("POST", "playlists" | "playlistItems") => {
+                let mut body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+                if route == "playlists" {
+                    assert_eq!(query["part"], "snippet,status");
+                    assert_eq!(body["status"]["privacyStatus"], "private");
+                    body["id"] = json!("PLtest");
+                    body["snippet"]["channelId"] = json!(CHANNEL);
+                    st.collections.push(body.clone());
+                } else {
+                    assert_eq!(query["part"], "snippet");
+                    assert_eq!(body["snippet"]["playlistId"], "PLtest");
+                    assert_eq!(body["snippet"]["resourceId"]["kind"], "youtube#video");
+                    body["id"] = json!("member");
+                    st.membership.push(body.clone());
+                }
+                if st.lose_insert {
+                    return Err(CliError::Upstream("response lost".into()));
+                }
+                Ok(json_resp(200, body))
             }
             ("GET", "playlistItems") => {
                 assert_eq!(query.get("playlistId").map(String::as_str), Some(UPLOADS));

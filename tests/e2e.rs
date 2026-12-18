@@ -3034,3 +3034,49 @@ fn thumbnail_checks_input_and_sends_one_binary_body() {
     assert!(set(false, true).is_err());
     assert_eq!(g.count("POST", "/thumbnails/set"), 1);
 }
+
+#[test]
+fn playlists_are_private_checked_and_recovered_without_repeat_inserts() {
+    use youtube::cli::{PlaylistWrite, PlaylistsCmd::*};
+    let g = FakeGoogle::new();
+    let (ctx, _) = signed_in(&temp_dir());
+    let run = |cmd| youtube::commands::playlists::document(&ctx, &cmd, &g);
+    let create = |dry_run, force| CreatePrivate {
+        title: "Samples".into(),
+        description: "Demo".into(),
+        write: PlaylistWrite { dry_run, force },
+    };
+    let add = |dry_run, force| Add {
+        playlist: "PLtest".into(),
+        video: "vid00000002".into(),
+        write: PlaylistWrite { dry_run, force },
+    };
+    assert_eq!(run(create(false, false)).unwrap_err().exit_code(), 6);
+    assert_eq!(run(add(false, false)).unwrap_err().exit_code(), 6);
+    assert_eq!(g.calls(), 0);
+    assert!(run(add(true, false)).is_err());
+    assert_eq!(run(create(true, false)).unwrap()["changed"], true);
+    assert_eq!(g.count("POST", "/playlists"), 0);
+    g.state.borrow_mut().hidden_collection_reads = 1;
+    let created = run(create(false, true)).unwrap();
+    assert_eq!(created["id"], "PLtest");
+    assert_eq!(created["verified"], true);
+    assert_eq!(run(List).unwrap()["items"][0]["privacy"], "private");
+    assert_eq!(run(create(false, true)).unwrap()["changed"], false);
+    assert_eq!(g.count("POST", "/playlists"), 1);
+    assert_eq!(run(add(true, false)).unwrap()["changed"], true);
+    assert_eq!(g.count("POST", "/playlistItems"), 0);
+    g.state.borrow_mut().lose_insert = true;
+    let added = run(add(false, true)).unwrap();
+    assert_eq!(added["verified"], true);
+    assert_eq!(added["id"], "member");
+    assert_eq!(run(add(false, true)).unwrap()["changed"], false);
+    assert_eq!(g.count("POST", "/playlistItems"), 1);
+    g.state.borrow_mut().videos[0]["snippet"]["channelId"] = Value::from("foreign");
+    assert_eq!(run(add(false, true)).unwrap_err().exit_code(), 4);
+    g.state.borrow_mut().collections[0]["status"]["privacyStatus"] = Value::from("public");
+    assert_eq!(run(add(false, true)).unwrap_err().exit_code(), 2);
+    assert_eq!(run(create(false, true)).unwrap_err().exit_code(), 2);
+    assert_eq!(g.count("POST", "/playlists"), 1);
+    assert_eq!(g.count("POST", "/playlistItems"), 1);
+}
